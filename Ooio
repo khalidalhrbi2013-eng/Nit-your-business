@@ -1,0 +1,4079 @@
+-- Deobfuscated by Fischer Deobf
+
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Dev-GravityHub/Setting/refs/heads/main/Notify.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Dev-GravityHub/Setting/refs/heads/main/KeySystem.lua"))()
+local genv = getgenv()
+
+local handlers = {
+    Alive = true,
+    Env = genv,
+    Tasks = {},
+    TaskByName = {},
+    Errors = {},
+    ErrorKinds = 0,
+    MaxErrorKinds = 200,
+    Connections = {},
+}
+
+local gravityCore = genv.GravityCore
+
+if type(gravityCore) == "table" and type(gravityCore.Stop) == "function" then
+    pcall(gravityCore.Stop, gravityCore)
+end
+
+genv.GravityCore = handlers
+
+handlers.Report = function(arg, arg2, arg3)
+    local str = tostring(arg3)
+    local tbl = arg.Errors[str]
+
+    if not tbl then
+        if arg.MaxErrorKinds <= arg.ErrorKinds then
+            return
+        end
+        tbl = { Count = 0, Source = tostring(arg2) }
+        arg.Errors[str] = tbl
+        arg.ErrorKinds = arg.ErrorKinds + 1
+
+        if genv.GravityDebug then
+            warn("[GGXL6887] " .. tbl.Source .. ": " .. str)
+        end
+    end
+
+    tbl.Count = tbl.Count + 1
+    tbl.Last = os.clock()
+end
+
+handlers.Try = function(arg, arg2, ...)
+    local ok, result_ = pcall(arg2, ...)
+    if ok then
+        return ok
+    end
+    arg:Report("pcall", result_)
+    return ok
+end
+
+handlers.Comm = function(arg, ...)
+    local commF = arg.CommF
+
+    if not (commF and commF.Parent) then
+        commF = game:GetService("ReplicatedStorage"):WaitForChild("Remotes"):WaitForChild("CommF_")
+        arg.CommF = commF
+    end
+
+    return commF:InvokeServer(...)
+end
+
+handlers.Connect = function(arg, arg2, arg3)
+    local connection = arg2:Connect(function(...)
+        if arg.Alive then
+            local ok, result_ = pcall(arg3, ...)
+            if ok then
+                return
+            end
+            arg:Report("signal", result_)
+        end
+    end)
+
+    table.insert(arg.Connections, connection)
+    return connection
+end
+
+handlers.IntervalOf = function(arg, arg2)
+    local interval = arg2.Interval
+
+    if type(interval) == "function" then
+        local ok
+        ok, interval = pcall(interval)
+
+        if not (ok and interval) then
+            interval = nil
+        end
+    end
+
+    if type(interval) ~= "number" then
+        return 0.03
+    end
+
+    if interval ~= interval then
+        return 0.03
+    end
+
+    if not (interval < 0) then
+        return interval
+    end
+    return 0
+end
+
+handlers.Loop = function(arg, arg2, interval, gate, arg3)
+    local v = arg3 or arg[arg2]
+    if type(v) ~= "function" then
+        arg:Report("loop", "No callback for " .. tostring(arg2))
+        return nil
+    end
+    local v2 = arg.TaskByName[arg2]
+
+    if v2 then
+        v2.Interval = interval
+        v2.Gate = gate
+        v2.Callback = v
+        return v2
+    end
+
+    local tbl = {
+        Name = arg2,
+        Interval = interval,
+        Gate = gate,
+        Callback = v,
+        Busy = false,
+        Runs = 0,
+        Next = 0,
+        Thread = nil,
+    }
+
+    tbl.Next = os.clock() + arg:IntervalOf(tbl)
+    arg.TaskByName[arg2] = tbl
+    table.insert(arg.Tasks, tbl)
+    arg:Start()
+    return tbl
+end
+
+handlers.LoopFlags = function(arg, arg2, arg3)
+    for _, v in ipairs(arg3) do
+        arg:Loop("Check" .. v, arg2, v)
+    end
+end
+
+handlers.LoopAlways = function(arg, arg2, arg3)
+    for _, v in ipairs(arg3) do
+        arg:Loop(v, arg2)
+    end
+end
+
+handlers.LoopGate = function(arg, arg2, arg3, arg4)
+    for _, v in ipairs(arg4) do
+        arg:Loop(v, arg2, arg3)
+    end
+end
+
+handlers.Worker = function(arg, arg2)
+    while arg.Alive do
+        arg2.Runs = arg2.Runs + 1
+        local ok, result_ = pcall(arg2.Callback, arg)
+
+        if not ok then
+            arg:Report(arg2.Name, result_)
+        end
+
+        arg2.Next = os.clock() + arg:IntervalOf(arg2)
+        arg2.Busy = false
+        coroutine.yield()
+    end
+end
+
+handlers.Step = function(arg, arg2)
+    local tasks = arg.Tasks
+    local n = #tasks
+
+    for i = 1, n do
+        local v = tasks[i]
+        if v.Busy or not (v.Next <= arg2) then
+            continue
+        end
+        local gate = v.Gate
+
+        if gate ~= nil then
+            local interval
+
+            if type(gate) ~= "string" then
+                if not gate() then
+                    interval = v.Interval
+
+                    if type(interval) ~= "number" then
+                        interval = arg:IntervalOf(v)
+                    end
+
+                    v.Next = arg2 + interval
+                    continue
+                end
+            elseif not genv[gate] then
+                interval = v.Interval
+
+                if type(interval) ~= "number" then
+                    interval = arg:IntervalOf(v)
+                end
+
+                v.Next = arg2 + interval
+                continue
+            end
+        end
+
+        v.Busy = true
+        local thread = v.Thread
+        if thread and coroutine.status(thread) == "suspended" then
+            task.spawn(thread)
+            continue
+        end
+        v.Thread = task.spawn(arg.Worker, arg, v)
+    end
+end
+
+handlers.Start = function(arg)
+    if arg.Thread then
+        return
+    end
+
+    if arg.Alive then
+        arg.Thread = true
+
+        arg.Thread = task.spawn(function()
+            while arg.Alive do
+                local ok, result_ = pcall(arg.Step, arg, os.clock())
+
+                if not ok then
+                    arg:Report("scheduler", result_)
+                end
+
+                task.wait()
+            end
+        end)
+    end
+end
+
+handlers.AttackToolTips = { Melee = true, Sword = true, ["Blox Fruit"] = true }
+
+handlers.HeldWeapon = function(arg)
+    local localPlayer = game:GetService("Players").LocalPlayer
+
+    if localPlayer then
+        local character = localPlayer.Character
+
+        if character then
+            local tool = character:FindFirstChildOfClass("Tool")
+            if tool and arg.AttackToolTips[tool.ToolTip] then
+                return tool
+            end
+        end
+    end
+
+    return nil
+end
+
+handlers.FastAttackAuraOn = function()
+    return genv.FastAttackEnabled == true
+end
+
+local tbl = { PortalState = { Mode = {} } }
+
+handlers.CheckTeleportIsland = function()
+    handlers:Try(function()
+        local localPlayer = game.Players.LocalPlayer
+
+        if
+            genv.TeleportIsland
+            or genv.TeleportNPC
+            or genv.AutoFarm
+            or genv.AutoMaterial
+            or genv.AutoFarmMasteryFruit
+            or genv.AutoFarmMasteryGun
+            or genv.AutoFarmMasteryAllSword
+            or genv.AutoGetMelee
+            or genv.TeleportToFruit
+            or genv.AutoNewWorld
+            or genv.AutoThirdSea
+            or genv.AutoBartilo
+            or genv.AutoTrainingDummy
+            or genv.AutoFactory
+            or genv.AutoPirateRaid
+            or genv.AutoEliteHunter
+            or genv.AutoUnHaki
+            or genv.AutoAttackRipIndra
+            or genv.AutoSoulReaper
+            or genv.AutoDoughKing
+            or genv.AutoAttackDoughKing
+            or genv.AutoPhoenixRaid
+            or genv.AutoDarkBladev3
+            or genv.AutoDarkbeard
+            or genv.DragonTalonUpgrade
+            or genv.AutoCollectBerry
+            or genv.AutoFarmChest
+            or genv.AutoAttackLaw
+            or genv.AutoLaw
+            or genv.AutoObservationHakiV2
+            or genv.AutoObservation
+            or genv.AutoKillMob
+            or genv.AutoKillBoss
+            or genv.AutoKillAllBoss
+            or genv.AutoStartRaid
+            or genv.AutoFarmRaid
+            or genv.AutoTeleportLab
+            or genv.TeleportNpcSea
+            or genv.SailBoat
+            or genv.StartFarmSeaEvent
+            or genv.FindKitsuneIsland
+            or genv.TeleportToKitsuneIsland
+            or genv.AutoStartKitsune
+            or genv.CollectAzure
+            or genv.FindFrozenDimension
+            or genv.TeleportFrozenDimension
+            or genv.StartLeviathan
+            or genv.AutoAttackLeviathan
+            or genv.TPBoat
+            or genv.ShootHeartLevi
+            or genv.SailBoatTiki
+            or genv.SailBoatHydra
+            or genv.LightLantern
+            or genv.AutoTrialDracoBeta
+            or genv.AutoTrainDraco
+            or genv.AutoDracoV2
+            or genv.AutoUpgradeRace
+            or genv.TPAncientClock
+            or genv.TPAncientOne
+            or genv.TPAncientTree
+            or genv.TPGreatTree
+            or genv.TPDracoAwakening
+            or genv.AutoBuyGear
+            or genv.QuestTrain_2
+            or genv.TweenMigareIsland
+            or genv.AutoTeleportHighestPoint
+            or genv.TeleportAdvancedFruitDealer
+            or genv.TweenToGear
+            or genv.TeleportTrialDoor
+            or genv.AutoTrialRace
+            or genv.AutoKillPlayerAfterTrial
+            or genv.AutoTeleportLegendarySwordDealer
+            or genv.AutoTeleportBaristaCousin
+            or genv.AutoRainBowHaki
+            or genv.AutoSkullGuitar
+            or genv.AutoGetCDK
+            or genv.AutoYamaCDK
+            or genv.AutoTushitaCDK
+            or genv.AutoYama
+            or genv.AutoTushita
+            or genv.AutoSaber
+            or genv.FindPrehistoric
+            or genv.TeleportToPrehistoricIsland
+            or genv.AutoStartPrehistoric
+            or genv.AutoDefendVolcano
+            or genv.CollectBone
+            or genv.CollectEgg
+            or genv.TPDragonTrainer
+            or genv.TPDragonHunter
+            or genv.TPDragonWizard
+            or genv.Dojoo
+            or genv.MarinesCoat
+            or genv.ResetVolcano
+            or genv.AutoPlayerHunter
+            or genv.Race_1
+            or genv.FarmBlazeEM
+            or genv.TpSharkMaster
+            or genv.AutoSaw
+            or genv.AutoColShad
+            or genv.AutoGetUsoap
+            or genv.Greybeard
+            or genv.TryLucky
+            or genv.Praying
+            or genv.SafeMode
+            or genv.SummonTyrant
+            or genv.AutoAttackTyrant
+            or genv.TpGate1
+            or genv.TpGate2
+            or genv.TpGate3
+            or genv.TpTrinketExpert
+            or genv.TpTrinketRefiner
+            or genv.AutoFarmDungeon
+            or genv.BuyBlackLeg
+            or genv.BuyElectro
+            or genv.BuyFishmanKarate
+            or genv.BuyDragonClaw
+            or genv.BuySuperHuman
+            or genv.BuyDeathStep
+            or genv.BuySharkmanKarate
+            or genv.BuyElectricClaw
+            or genv.BuyDragonTalon
+            or genv.BuyGodHuman
+            or genv.BuySanguineArt
+            or genv.SecretQuestRun
+            or genv.AutoCombatV2
+        then
+            shouldTween = true
+
+            if not localPlayer.Character.HumanoidRootPart:FindFirstChild("BodyClip") then
+                local bodyVelocity = Instance.new("BodyVelocity")
+                bodyVelocity.Name = "BodyClip"
+                bodyVelocity.Parent = localPlayer.Character.HumanoidRootPart
+                bodyVelocity.MaxForce = Vector3.new(100000, 100000, 100000)
+                bodyVelocity.Velocity = Vector3.zero
+            end
+        else
+            shouldTween = false
+
+            if localPlayer.Character.HumanoidRootPart:FindFirstChild("BodyClip") then
+                localPlayer.Character.HumanoidRootPart:FindFirstChild("BodyClip"):Destroy()
+            end
+        end
+    end)
+end
+
+handlers.CheckMirageIsland = function()
+    if game.Workspace._WorldOrigin.Locations:FindFirstChild("Mirage Island") then
+        tbl.Miragecheck:SetDesc("✅️")
+        return
+    end
+    tbl.Miragecheck:SetDesc("❌️")
+end
+
+handlers.CheckKitsuneIsland = function()
+    if game:GetService("Workspace").Map:FindFirstChild("KitsuneIsland") then
+        tbl.Kitsunecheck:SetDesc("✅️")
+        return
+    end
+    tbl.Kitsunecheck:SetDesc("❌️")
+end
+
+handlers.CheckBoatCollide = function()
+    if game.Workspace._WorldOrigin.Locations:FindFirstChild("Prehistoric Island") then
+        tbl.CPrehistoriccheck:SetDesc("✅️")
+        return
+    end
+    tbl.CPrehistoriccheck:SetDesc("❌️")
+end
+
+handlers.CheckFrozenIsland = function()
+    if game.Workspace._WorldOrigin.Locations:FindFirstChild("Frozen Dimension") then
+        tbl.FrozenIsland:SetDesc("✅️")
+        return
+    end
+    tbl.FrozenIsland:SetDesc("❌️")
+end
+
+handlers.CheckLoop = function()
+    handlers:Try(function()
+        local CakePrinceSpawner = handlers:Comm("CakePrinceSpawner")
+        local v = string.len(CakePrinceSpawner)
+
+        if v ~= 88 then
+            if v ~= 87 then
+                if v ~= 86 then
+                    tbl.MobCakePrince:SetDesc("Cake Prince : ✅️")
+                    return
+                end
+                tbl.MobCakePrince:SetDesc("Kill : " .. string.sub(CakePrinceSpawner, 39, 39) .. " ")
+                return
+            end
+
+            tbl.MobCakePrince:SetDesc("Kill : " .. string.sub(CakePrinceSpawner, 39, 40))
+            return
+        end
+
+        tbl.MobCakePrince:SetDesc("Kill : " .. string.sub(CakePrinceSpawner, 39, 41))
+    end)
+end
+
+handlers.CheckTyrantSky = function()
+    if game:GetService("Workspace").Enemies:FindFirstChild("Tyrant of the Skies") then
+        tbl.TyrantStatus:SetDesc("Status : ✅️")
+        return
+    end
+    tbl.TyrantStatus:SetDesc("Status : ❌️")
+end
+
+handlers.CheckRipIndra = function()
+    handlers:Try(function()
+        if
+            not game:GetService("ReplicatedStorage"):FindFirstChild("rip_indra True Form")
+            and not game:GetService("Workspace").Enemies:FindFirstChild("rip_indra")
+        then
+            tbl.CheckRip:SetDesc("Status : ❌️")
+            return
+        end
+        tbl.CheckRip:SetDesc("Status : ✅️")
+    end)
+end
+
+handlers.CheckDoughKing = function()
+    handlers:Try(function()
+        if
+            not game:GetService("ReplicatedStorage"):FindFirstChild("Dough King")
+            and not game:GetService("Workspace").Enemies:FindFirstChild("Dough King")
+        then
+            tbl.CheckDoughKing:SetDesc("Status : ❌️")
+            return
+        end
+        tbl.CheckDoughKing:SetDesc("Status : ✅️")
+    end)
+end
+
+handlers.CheckSoulReaper = function()
+    handlers:Try(function()
+        if
+            not game:GetService("ReplicatedStorage"):FindFirstChild("Soul Reaper")
+            and not game:GetService("Workspace").Enemies:FindFirstChild("Soul Reaper")
+        then
+            tbl.CheckSoulReaper:SetDesc("Status : ❌️")
+            return
+        end
+        tbl.CheckSoulReaper:SetDesc("Status : ✅️")
+    end)
+end
+
+handlers.CheckEliteStatus = function()
+    handlers:Try(function()
+        local ReplicatedStorage = game:GetService("ReplicatedStorage")
+        local enemies = workspace.Enemies
+        local response = ReplicatedStorage.Remotes.CommF_:InvokeServer("EliteHunter", "Progress")
+        if
+            ReplicatedStorage:FindFirstChild("Diablo")
+            or ReplicatedStorage:FindFirstChild("Deandre")
+            or ReplicatedStorage:FindFirstChild("Urban")
+            or enemies:FindFirstChild("Diablo")
+            or enemies:FindFirstChild("Deandre")
+            or enemies:FindFirstChild("Urban")
+        then
+            tbl.EliteHunter:SetDesc("Status : ✅️ | Killed: " .. response)
+            return
+        end
+        tbl.EliteHunter:SetDesc("Status : ❌️ | Killed: " .. response)
+    end)
+end
+
+handlers.CheckLoop2 = function()
+    handlers:Try(function()
+        if handlers:Comm("CheckTempleDoor") then
+            tbl.Pullever:SetDesc("✅")
+            return
+        end
+        tbl.Pullever:SetDesc("❌")
+    end)
+end
+
+handlers.CheckMoonStatus = function()
+    handlers:Try(function()
+        local moonTextureId = game:GetService("Lighting").Sky.MoonTextureId
+
+        if moonTextureId ~= "http://www.roblox.com/asset/?id=9709149431" then
+            if moonTextureId ~= "http://www.roblox.com/asset/?id=9709149052" then
+                if moonTextureId ~= "http://www.roblox.com/asset/?id=9709143733" then
+                    if moonTextureId == "http://www.roblox.com/asset/?id=9709150401" then
+                        tbl.FM:SetDesc("Moon: 2/5")
+                        return
+                    end
+
+                    if moonTextureId ~= "http://www.roblox.com/asset/?id=9709149680" then
+                        tbl.FM:SetDesc("Moon: 0/5")
+                        return
+                    end
+                    tbl.FM:SetDesc("Moon: 1/5")
+                    return
+                end
+
+                tbl.FM:SetDesc("Moon: 3/5")
+                return
+            end
+
+            tbl.FM:SetDesc("Moon: 4/5")
+            return
+        end
+
+        tbl.FM:SetDesc("Moon: 5/5")
+    end)
+end
+
+handlers.CheckLegendarySword = function()
+    local commF = game:GetService("ReplicatedStorage").Remotes.CommF_
+    if commF:InvokeServer("LegendarySwordDealer", "1") then
+        tbl.LegendarySword:SetDesc("Shisui")
+        return
+    end
+
+    if commF:InvokeServer("LegendarySwordDealer", "2") then
+        tbl.LegendarySword:SetDesc("Wando")
+        return
+    end
+
+    if commF:InvokeServer("LegendarySwordDealer", "3") then
+        tbl.LegendarySword:SetDesc("Saddi")
+        return
+    end
+    tbl.LegendarySword:SetDesc("Not Found Legend Swords")
+end
+
+handlers.CheckTyrantSky2 = function()
+    handlers:Try(function()
+        local titles = game.Players.LocalPlayer:FindFirstChild("Titles")
+        if titles and titles:FindFirstChild("Liberator of the Sky") then
+            tbl.TyrantStatus_2:SetDesc("Status: ✅️")
+            return
+        end
+        tbl.TyrantStatus_2:SetDesc("Status: ❌️")
+    end)
+end
+
+handlers.CheckLoop3 = function()
+    handlers:Try(function()
+        local InfoLeviathan = handlers:Comm("InfoLeviathan", "1")
+        tbl.SpyCheck = InfoLeviathan
+
+        if InfoLeviathan ~= -1 then
+            if InfoLeviathan ~= 5 then
+                tbl.SPYING:SetDesc("Spy Leviathan: " .. tostring(InfoLeviathan))
+                return
+            end
+            tbl.SPYING:SetDesc("Spy Leviathan: Already Done!!")
+            return
+        end
+
+        tbl.SPYING:SetDesc("Spy Leviathan: I DONT KNOW")
+    end)
+end
+
+handlers.CheckEyeStatus = function()
+    local v, v2 = handlers:Check_Eye()
+    tbl.EyeStatus:SetDesc("Eyes: " .. v .. "/4")
+
+    if v2 then
+        if tbl.alerted then
+            return
+        end
+        tbl.alerted = true
+        return
+    end
+
+    tbl.alerted = false
+end
+
+handlers.CheckEliteStatus2 = function()
+    handlers:Try(function()
+        tbl.Process:SetDesc("Elite Procress :  " .. handlers:Comm("EliteHunter", "Progress"))
+    end)
+end
+
+handlers.CheckBoneStatus = function()
+    local Bones = handlers:Comm("Bones", "Check")
+    tbl.Bone:SetDesc("You Have : " .. tostring(Bones) .. " Bones")
+end
+
+handlers.CheckLoop4 = function()
+    handlers:UpdateOS()
+    game:GetService("RunService").RenderStepped:Wait()
+end
+
+handlers.CheckLoop5 = function()
+    handlers:UpdateTime()
+    task.wait(0.03)
+end
+
+handlers.CheckServerTimer = function()
+    pcall(handlers.UpdateServerTimer, handlers)
+end
+
+handlers.CheckJoin = function()
+    if genv.Join then
+        game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, genv.Job, game.Players.LocalPlayer)
+    end
+end
+
+handlers.CheckSelectWP = function()
+    handlers:Try(function()
+        if genv.SelectWP ~= "Melee" then
+            if genv.SelectWP ~= "Sword" then
+                if genv.SelectWP ~= "Gun" then
+                    if genv.SelectWP == "Blox Fruit" then
+                        local v, v2, v3 = pairs(plr.Backpack:GetChildren())
+
+                        for _, v4 in v, v2, v3 do
+                            if v4.ToolTip == "Blox Fruit" then
+                                genv.SelectWeapon = v4.Name
+                            end
+                        end
+                    end
+
+                    return
+                end
+
+                local v, v2, v3 = pairs(plr.Backpack:GetChildren())
+
+                for _, v4 in v, v2, v3 do
+                    if v4.ToolTip == "Gun" then
+                        genv.SelectWeapon = v4.Name
+                    end
+                end
+
+                return
+            end
+
+            local v, v2, v3 = pairs(plr.Backpack:GetChildren())
+
+            for _, v4 in v, v2, v3 do
+                if v4.ToolTip == "Sword" then
+                    genv.SelectWeapon = v4.Name
+                end
+            end
+
+            return
+        end
+
+        local v, v2, v3 = pairs(plr.Backpack:GetChildren())
+
+        for _, v4 in v, v2, v3 do
+            if v4.ToolTip == "Melee" then
+                genv.SelectWeapon = v4.Name
+            end
+        end
+    end)
+end
+
+handlers.CheckFastAttackEnabled = function()
+    task.wait()
+
+    if handlers:FastAttackAuraOn() then
+        local character = tbl.LP.Character
+        if not character then
+            return
+        end
+        local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+        if not humanoidRootPart then
+            return
+        end
+        local str = tostring(tbl.LP.UserId)
+        local v = str
+        local sub = str.sub
+        local v2 = tostring
+        local running = coroutine.running
+        local str2 = sub(v, 2, 4) .. v2(running()):sub(11, 15)
+        local v3 = next
+        local children, v4 = tbl.Enemies:GetChildren()
+        local flag = false
+
+        for _, v5 in v3, children, v4 do
+            local humanoidRootPart2 = v5:FindFirstChild("HumanoidRootPart")
+            local humanoid = v5:FindFirstChild("Humanoid")
+
+            if
+                humanoidRootPart2
+                and humanoid
+                and humanoid.Health > 0
+                and (humanoidRootPart2.Position - humanoidRootPart.Position).Magnitude <= 60
+            then
+                if not flag then
+                    tbl.atk:FireServer()
+                    flag = true
+                end
+
+                handlers:AuraHitRemote():FireServer(humanoidRootPart2, { { v5, humanoidRootPart2 } }, nil, nil, str2)
+            end
+        end
+    end
+
+    task.wait()
+end
+
+handlers.CheckAutoHakiBuso = function()
+    handlers:Try(function()
+        if genv.AutoHakiBuso then
+            local tbl2 = { "HasBuso", "Buso" }
+
+            if not plr.Character:FindFirstChild(tbl2[1]) then
+                handlers:Comm(tbl2[2])
+            end
+        end
+    end)
+end
+
+handlers.CheckObservation = function()
+    if genv.Observation then
+        handlers:Try(function()
+            game:GetService("ReplicatedStorage").Remotes.CommE:FireServer("Ken", true)
+        end)
+    end
+end
+
+handlers.CheckAutoTurnOnV4 = function()
+    if genv.AutoTurnOnV4 then
+        local character = game.Players.LocalPlayer.Character
+
+        if
+            character:FindFirstChild("RaceEnergy")
+            and character.RaceEnergy.Value >= 1
+            and not character.RaceTransformed.Value
+        then
+            local VirtualInputManager = game:GetService("VirtualInputManager")
+            VirtualInputManager:SendKeyEvent(true, "Y", false, game)
+            task.wait(0.03)
+            VirtualInputManager:SendKeyEvent(false, "Y", false, game)
+        end
+    end
+end
+
+handlers.CheckAutoTurnOnV3 = function()
+    if genv.AutoTurnOnV3 then
+        game:GetService("ReplicatedStorage").Remotes.CommE:FireServer("ActivateAbility")
+    end
+end
+
+handlers.CheckAutoClick = function()
+    if genv.AutoClick then
+        local currentCamera = workspace.CurrentCamera
+
+        if currentCamera then
+            local vector2 = Vector2.new(currentCamera.ViewportSize.X / 2, 50)
+            vim1:SendMouseButtonEvent(vector2.X, vector2.Y, 0, true, game, 0)
+            vim1:SendMouseButtonEvent(vector2.X, vector2.Y, 0, false, game, 0)
+        end
+    end
+end
+
+handlers.CheckSet = function()
+    if genv.Set then
+        handlers:Comm(unpack({ "SetSpawnPoint" }))
+    end
+end
+
+handlers.CheckAutoHopServer = function()
+    if genv.AutoHopServer then
+        handlers:Try(function()
+            if not (genv.HopDelay <= tick() - genv.HopTimer) then
+                return
+            end
+            genv.HopTimer = tick()
+            tbl.TBoy:Notify({ "GGXL6887 Notification", "Hop Server!", 3, Image = _G.imageLogo })
+            handlers:Hop()
+        end)
+    end
+end
+
+handlers.CheckDistroyHit = function()
+    if genv.DistroyHit then
+        handlers:Try(function()
+            local tbl2 = { "SlashHit", "CurvedRing", "SwordSlash", "SlashTail" }
+
+            for _, child in pairs(workspace._WorldOrigin:GetChildren()) do
+                if table.find(tbl2, child.Name) then
+                    child:Destroy()
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckHopServerAdmin = function()
+    handlers:Try(function()
+        if genv.HopServerAdmin then
+            local v, v2, v3 = pairs(game.Players:GetPlayers())
+
+            for _, v4 in v, v2, v3 do
+                if
+                    table.find({
+                        "red_game43",
+                        "rip_indra",
+                        "Axiore",
+                        "Polkster",
+                        "wenlocktoad",
+                        "Daigrock",
+                        "toilamvidamme",
+                        "oofficialnoobie",
+                        "Uzoth",
+                        "Azarth",
+                        "arlthmetic",
+                        "Death_King",
+                        "Lunoven",
+                        "TheGreateAced",
+                        "rip_fud",
+                        "drip_mama",
+                        "layandikit12",
+                        "Hingoi",
+                    }, v4.Name)
+                then
+                    handlers:Hop()
+                end
+            end
+        end
+    end)
+end
+
+handlers.CheckFarmMode = function()
+    if genv.FarmMode == "Level Farm" and genv.AutoFarm then
+        handlers:Try(function()
+            handlers:CheckQuest()
+            handlers:CheckQuestMode()
+
+            if handlers:HasQuest() or not handlers:CanTakeQuest() then
+                local questMob = handlers:GetQuestMob()
+
+                if questMob then
+                    local localPlayer = game.Players.LocalPlayer
+
+                    if localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                        local position = localPlayer.Character.HumanoidRootPart.Position
+                        local v, v2, v3 = pairs(game:GetService("Workspace").Enemies:GetChildren())
+                        local huge = math.huge
+                        local v4
+
+                        for _, v5 in v, v2, v3 do
+                            if
+                                v5.Name == questMob
+                                and not v5:FindFirstChild("Accessory (OrangeJacket)")
+                                and v5:FindFirstChild("HumanoidRootPart")
+                                and v5:FindFirstChild("Humanoid")
+                                and v5.Humanoid.Health > 0
+                            then
+                                local magnitude = (v5.HumanoidRootPart.Position - position).Magnitude
+
+                                if magnitude < huge then
+                                    huge = magnitude
+                                    v4 = v5
+                                end
+                            end
+                        end
+
+                        if v4 then
+                            local humanoidRootPart = v4:FindFirstChild("HumanoidRootPart")
+
+                            if humanoidRootPart then
+                                handlers:Tween(humanoidRootPart.CFrame * CFrame.new(0, 30, 0))
+                            end
+
+                            repeat
+                                task.wait(0.03)
+                                tbl.Kill(v4, genv.AutoFarm)
+                            until not (
+                                    genv.AutoFarm
+                                    and v4.Parent
+                                    and v4:FindFirstChild("Humanoid")
+                                    and not (v4.Humanoid.Health <= 0)
+                                )
+
+                            return
+                        end
+                    end
+
+                    handlers:Tween(CFrameMon)
+                    return
+                end
+
+                return
+            end
+
+            handlers:Tween(CFrameQuest)
+
+            if (plr.Character.HumanoidRootPart.Position - CFrameQuest.Position).Magnitude <= 20 then
+                task.wait(2)
+                handlers:Comm("StartQuest", NameQuest, LevelQuest)
+                handlers:OnQuestTaken()
+
+                if handlers:HasQuest() then
+                    tbl.QuestMobRecord = { Mob = Mon, At = tick() }
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckFarmMode2 = function()
+    if genv.FarmMode == "Farm Bones" and genv.AutoFarm and World3 then
+        handlers:Try(function()
+            local character = game.Players.LocalPlayer.Character
+
+            if character then
+                local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+
+                if humanoidRootPart then
+                    if genv.AcceptQuest and not handlers:HasQuest() then
+                        local cframe = CFrame.new(-9516.99316, 172.01718, 6078.46533)
+                        handlers:Tween(cframe)
+                        if not ((cframe.Position - humanoidRootPart.Position).Magnitude <= 15) then
+                            return
+                        end
+
+                        local tbl2 = {
+                            { "StartQuest", "HauntedQuest2", 2 },
+                            { "StartQuest", "HauntedQuest2", 1 },
+                            { "StartQuest", "HauntedQuest1", 1 },
+                            { "StartQuest", "HauntedQuest1", 2 },
+                        }
+
+                        handlers:Comm(unpack(tbl2[math.random(1, #tbl2)]))
+                        return
+                    end
+
+                    local enemies = workspace:FindFirstChild("Enemies")
+                    local tbl2 = { "Reborn Skeleton", "Living Zombie", "Demonic Soul", "Possessed Mummy" }
+
+                    if enemies then
+                        local children = enemies:GetChildren()
+                        local huge = math.huge
+                        local v
+
+                        for i = 1, #children do
+                            local v2 = children[i]
+                            local flag = false
+
+                            for i2 = 1, #tbl2 do
+                                if v2.Name == tbl2[i2] then
+                                    flag = true
+                                    break
+                                end
+                            end
+
+                            if
+                                flag
+                                and v2:FindFirstChild("Humanoid")
+                                and v2.Humanoid.Health > 0
+                                and v2:FindFirstChild("HumanoidRootPart")
+                            then
+                                local magnitude = (v2.HumanoidRootPart.Position - humanoidRootPart.Position).Magnitude
+
+                                if magnitude < huge then
+                                    huge = magnitude
+                                    v = v2
+                                end
+                            end
+                        end
+
+                        if v then
+                            handlers:Tween(v.HumanoidRootPart.CFrame * CFrame.new(0, 20, 0))
+                            tbl.Kill(v, true)
+                            return
+                        end
+                    end
+
+                    handlers:Tween(CFrame.new(-9495.68066, 453.58624, 5977.34863))
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckFarmMode3 = function()
+    if genv.FarmMode == "Farm Katakuri" and genv.AutoFarm and World3 then
+        handlers:Try(function()
+            local character = plr.Character
+
+            if character and character:FindFirstChild("HumanoidRootPart") then
+                if character.Humanoid.Health <= 0 then
+                    return
+                end
+                local humanoidRootPart = character.HumanoidRootPart
+                local enemies = workspace:FindFirstChild("Enemies")
+                local ReplicatedStorage = game:GetService("ReplicatedStorage")
+                local cakeLoaf = workspace.Map:FindFirstChild("CakeLoaf")
+
+                if cakeLoaf then
+                    local bigMirror = cakeLoaf:FindFirstChild("BigMirror")
+
+                    if genv.AcceptQuest and not handlers:HasQuest() then
+                        local cframe = CFrame.new(-1927.92, 37.8, -12842.54)
+                        handlers:Tween(cframe)
+                        if not ((humanoidRootPart.Position - cframe.Position).Magnitude <= 10) then
+                            return
+                        end
+                        local tbl2 =
+                            { { "CakeQuest2", 2 }, { "CakeQuest2", 1 }, { "CakeQuest1", 1 }, { "CakeQuest1", 2 } }
+                        local v = tbl2[math.random(1, #tbl2)]
+                        ReplicatedStorage.Remotes.CommF_:InvokeServer("StartQuest", v[1], v[2])
+                        return
+                    end
+
+                    local cframe = CFrame.new(-2151.82, 149.32, -12404.91)
+                    local cakePrince = enemies:FindFirstChild("Cake Prince")
+                    bigMirror = bigMirror and bigMirror:FindFirstChild("Other") and bigMirror.Other.Transparency == 0
+
+                    if
+                        cakePrince
+                        and cakePrince:FindFirstChild("HumanoidRootPart")
+                        and cakePrince.Humanoid.Health > 0
+                        and not genv.IgnoreAttackKatakuri
+                    then
+                        if handlers:CheckCakePrinceSkill() then
+                            handlers:DodgeTeleport(cakePrince.HumanoidRootPart.CFrame * CFrame.new(0, -20, 0))
+                            return
+                        end
+                        handlers:Tween(cakePrince.HumanoidRootPart.CFrame * CFrame.new(0, 20, 0))
+                        tbl.Kill(cakePrince, genv.AutoFarm)
+                        return
+                    end
+
+                    if bigMirror then
+                        handlers:Tween(cframe)
+                        task.wait(3)
+                        return
+                    end
+
+                    local tbl2 = { "Cookie Crafter", "Cake Guard", "Baking Staff", "Head Baker" }
+
+                    if enemies then
+                        local children = enemies:GetChildren()
+                        local huge = math.huge
+                        local v
+
+                        for i = 1, #children do
+                            local v2 = children[i]
+                            local flag = false
+
+                            for i2 = 1, #tbl2 do
+                                if v2.Name == tbl2[i2] then
+                                    flag = true
+                                    break
+                                end
+                            end
+
+                            if
+                                flag
+                                and v2:FindFirstChild("Humanoid")
+                                and v2.Humanoid.Health > 0
+                                and v2:FindFirstChild("HumanoidRootPart")
+                            then
+                                local magnitude = (v2.HumanoidRootPart.Position - humanoidRootPart.Position).Magnitude
+
+                                if magnitude < huge then
+                                    huge = magnitude
+                                    v = v2
+                                end
+                            end
+                        end
+
+                        if v then
+                            handlers:Tween(v.HumanoidRootPart.CFrame * CFrame.new(0, 20, 0))
+                            tbl.Kill(v, genv.AutoFarm)
+                            return
+                        end
+                    end
+
+                    local cframe2 = CFrame.new(-2077, 252, -12373)
+
+                    if (humanoidRootPart.Position - cframe2.Position).Magnitude > 10 then
+                        handlers:Tween(cframe2)
+                    end
+
+                    return
+                end
+
+                handlers:Tween(CFrame.new(-2077, 252, -12373))
+            end
+        end)
+    end
+end
+
+handlers.CheckFarmMode4 = function()
+    if genv.FarmMode == "Farm Tyrant of the Skies" and genv.AutoFarm and World3 then
+        handlers:Try(function()
+            if plr.Character then
+                local humanoidRootPart = plr.Character:FindFirstChild("HumanoidRootPart")
+
+                if humanoidRootPart then
+                    local value = plr.Data.Level.Value
+                    local n
+
+                    if not (value >= 2575) then
+                        if not (value >= 2551) then
+                            n = nil
+                        else
+                            n = 1
+                        end
+                    else
+                        n = 2
+                    end
+
+                    if genv.AcceptQuest and n and not handlers:HasQuest() then
+                        local cframe = CFrame.new(-16665.19, 104.59, 1579.69)
+                        handlers:Tween(cframe)
+                        if not ((cframe.Position - humanoidRootPart.Position).Magnitude <= 15) then
+                            return
+                        end
+                        handlers:Comm("StartQuest", "TikiQuest3", n)
+                        return
+                    end
+
+                    local tbl2 = { "Skull Slayer", "Serpent Hunter", "Isle Champion", "Island Boy" }
+                    local v, v2, v3 = pairs(workspace.Enemies:GetChildren())
+                    local huge = math.huge
+                    local v4
+
+                    for _, v5 in v, v2, v3 do
+                        if
+                            v5:FindFirstChild("HumanoidRootPart")
+                            and v5:FindFirstChild("Humanoid")
+                            and v5.Humanoid.Health > 0
+                        then
+                            local v6, v7, v8 = ipairs(tbl2)
+                            local flag = false
+                            local exitTo
+
+                            for _, v9 in v6, v7, v8 do
+                                if v5.Name == v9 then
+                                    exitTo = 1
+                                    break
+                                end
+                            end
+
+                            if exitTo == 1 then
+                                flag = true
+                            end
+
+                            if flag then
+                                local magnitude = (humanoidRootPart.Position - v5.HumanoidRootPart.Position).Magnitude
+
+                                if magnitude < huge then
+                                    huge = magnitude
+                                    v4 = v5
+                                end
+                            end
+                        end
+                    end
+
+                    if v4 then
+                        if (humanoidRootPart.Position - v4.HumanoidRootPart.Position).Magnitude > 5 then
+                            handlers:Tween(v4.HumanoidRootPart.CFrame * CFrame.new(0, 30, 0))
+                        end
+
+                        repeat
+                            task.wait(0.03)
+
+                            if tbl.Kill then
+                                tbl.Kill(v4, genv.AutoFarm)
+                            end
+                        until not (
+                                genv.AutoFarm
+                                and v4.Parent
+                                and v4:FindFirstChild("Humanoid")
+                                and not (v4.Humanoid.Health <= 0)
+                            )
+
+                        return
+                    end
+
+                    local cframe = CFrame.new(
+                        -16887.7305,
+                        113.074638,
+                        1629.97778,
+                        -0.559032857,
+                        1.2313353e-08,
+                        -0.829145491,
+                        1.05618814e-09,
+                        1,
+                        1.41385428e-08,
+                        0.829145491,
+                        7.02817626e-09,
+                        -0.559032857
+                    )
+
+                    if (humanoidRootPart.Position - cframe.Position).Magnitude > 5 then
+                        handlers:Tween(cframe)
+                    end
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckFarmMode5 = function()
+    if genv.FarmMode == "Aura Farm" and genv.AutoFarm then
+        handlers:Try(function()
+            local character = game:GetService("Players").LocalPlayer.Character
+
+            if character then
+                local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+
+                if humanoidRootPart then
+                    local distanceFarmAura = genv.DistanceFarmAura or 5000
+                    local v, v2, v3 = pairs(workspace.Enemies:GetChildren())
+                    local v4
+
+                    for _, v5 in v, v2, v3 do
+                        local humanoid = v5:FindFirstChild("Humanoid")
+                        local humanoidRootPart2 = v5:FindFirstChild("HumanoidRootPart")
+
+                        if humanoid and humanoidRootPart2 and humanoid.Health > 0 then
+                            local magnitude = (humanoidRootPart.Position - humanoidRootPart2.Position).Magnitude
+
+                            if magnitude < distanceFarmAura then
+                                distanceFarmAura = magnitude
+                                v4 = v5
+                            end
+                        end
+                    end
+
+                    if v4 and v4:FindFirstChild("HumanoidRootPart") then
+                        if typeof(handlers.Tween) == "function" then
+                            handlers:Tween(v4.HumanoidRootPart.CFrame * CFrame.new(0, 30, 0))
+                        end
+
+                        repeat
+                            task.wait(0.1)
+                            tbl.Kill(v4, genv.AutoFarm)
+                        until not (
+                                genv.AutoFarm
+                                and genv.FarmMode == "Aura Farm"
+                                and v4.Parent
+                                and v4:FindFirstChild("Humanoid")
+                                and not (v4.Humanoid.Health <= 0)
+                            )
+                    end
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoMaterial = function()
+    if genv.AutoMaterial then
+        handlers:Try(function()
+            local selectMaterial = genv.SelectMaterial
+            local v = handlers:MaterialMon(selectMaterial)
+
+            if plr.Character then
+                local humanoidRootPart = plr.Character:FindFirstChild("HumanoidRootPart")
+
+                if humanoidRootPart then
+                    if v then
+                        local materialState = tbl.MaterialState
+
+                        if materialState.Material ~= selectMaterial then
+                            materialState.Material = selectMaterial
+                            materialState.Index = 1
+                            materialState.Arrived = nil
+                        end
+
+                        local v2, v3, v4 = pairs(game:GetService("Workspace").Enemies:GetChildren())
+                        local huge = math.huge
+                        local v5
+                        local v6
+
+                        for _, v7 in v2, v3, v4 do
+                            local humanoid = v7:FindFirstChild("Humanoid")
+                            local humanoidRootPart2 = v7:FindFirstChild("HumanoidRootPart")
+
+                            if humanoid and humanoidRootPart2 and humanoid.Health > 0 then
+                                local v8, v9, v10 = ipairs(v)
+
+                                for k, v11 in v8, v9, v10 do
+                                    local magnitude = (humanoidRootPart2.Position - humanoidRootPart.Position).Magnitude
+
+                                    if v7.Name == v11.Name and magnitude < huge then
+                                        huge = magnitude
+                                        v5 = v7
+                                        v6 = k
+                                    end
+                                end
+                            end
+                        end
+
+                        if v5 then
+                            materialState.Index = v6
+                            materialState.Arrived = nil
+
+                            repeat
+                                task.wait(0.03)
+                                tbl.Kill(v5, genv.AutoMaterial)
+                            until not (
+                                    genv.AutoMaterial
+                                    and genv.SelectMaterial == selectMaterial
+                                    and v5.Parent
+                                    and v5:FindFirstChild("Humanoid")
+                                    and not (v5.Humanoid.Health <= 0)
+                                )
+
+                            return
+                        end
+
+                        local v7 = v[materialState.Index] or v[1]
+
+                        if not ((humanoidRootPart.Position - v7.CF.Position).Magnitude > 50) then
+                            if materialState.Arrived then
+                                if tick() - materialState.Arrived > 2 then
+                                    materialState.Index = materialState.Index % #v + 1
+                                    materialState.Arrived = nil
+                                end
+
+                                return
+                            end
+
+                            materialState.Arrived = tick()
+                            return
+                        end
+
+                        materialState.Arrived = nil
+                        handlers:Tween(v7.CF)
+                        return
+                    end
+
+                    if not (tick() - (tbl.MaterialNotifiedAt or 0) > 10) then
+                        return
+                    end
+                    tbl.MaterialNotifiedAt = tick()
+                    tbl.TBoy:Notify({ "GGXL6887 Notification", "Select a material first", 5, Image = _G.imageLogo })
+                end
+            end
+        end)
+    end
+end
+
+handlers.SyncFarmMastery = function()
+    local autoFarmMasteryFruit
+
+    if genv.FarmMastery and genv.AutoFarm then
+        autoFarmMasteryFruit = true
+    else
+        autoFarmMasteryFruit = false
+    end
+
+    local methodFarmMastery = genv.MethodFarmMastery or "Blox Fruit"
+    local v = genv
+    local v2
+
+    if autoFarmMasteryFruit then
+        v.AutoFarmMasteryFruit = methodFarmMastery == "Blox Fruit"
+        genv.AutoFarmMasteryGun = methodFarmMastery == "Gun"
+        v2 = genv
+        autoFarmMasteryFruit = methodFarmMastery == "Sword"
+    else
+        v.AutoFarmMasteryFruit = autoFarmMasteryFruit
+        genv.AutoFarmMasteryGun = autoFarmMasteryFruit
+        v2 = genv
+    end
+
+    v2.AutoFarmMasteryAllSword = autoFarmMasteryFruit
+end
+
+handlers.CheckAutoCollectBerry = function()
+    if genv.AutoCollectBerry then
+        local localPlayer = tbl.Players.LocalPlayer
+        local position = (localPlayer.Character or localPlayer.CharacterAdded:Wait()):GetPivot().Position
+        local tagged = game:GetService("CollectionService"):GetTagged("BerryBush")
+        local huge = math.huge
+        local v
+
+        for i = 1, #tagged do
+            local v2 = tagged[i]
+            local v3, v4, v5 = pairs(v2:GetAttributes())
+
+            for k in v3, v4, v5 do
+                local magnitude = (v2.Parent:GetPivot().Position - position).Magnitude
+                if not (magnitude < huge) then
+                    continue
+                end
+                huge = magnitude
+                v = v2
+            end
+        end
+
+        if v then
+            local position2 = v.Parent:GetPivot().Position
+
+            if (position2 - position).Magnitude > 5 then
+                handlers:Tween(CFrame.new(position2))
+            end
+        else
+            if genv.AutoHopBerry then
+                handlers:Hop()
+            end
+
+            if huge == huge then
+                return
+            end
+        end
+
+        repeat
+            local v2, v3, v4 = pairs(v:GetChildren())
+
+            for _, v5 in v2, v3, v4 do
+                if v5:FindFirstChild("ProximityPrompt") then
+                    v = handlers
+                    v:Tween(v5.WorldPivot)
+                    fireproximityprompt(v5.ProximityPrompt, math.huge)
+                end
+            end
+        until huge == huge
+    end
+end
+
+handlers.CheckAutoFarmChest = function()
+    if genv.AutoFarmChest then
+        handlers:Try(function()
+            local CollectionService = game:GetService("CollectionService")
+            local character = game:GetService("Players").LocalPlayer.Character
+
+            if character then
+                local position = character:GetPivot().Position
+                local tagged = CollectionService:GetTagged("_ChestTagged")
+                local huge = math.huge
+                local v
+
+                for i = 1, #tagged do
+                    local v2 = tagged[i]
+                    local flag
+
+                    if v2 then
+                        if v2:GetAttribute("IsDisabled") then
+                            continue
+                        end
+                        local selectedIsland = SelectedIsland
+                        flag = not selectedIsland
+
+                        if selectedIsland then
+                            if not v2:IsDescendantOf(SelectedIsland) then
+                                continue
+                            end
+                        elseif not flag then
+                            continue
+                        end
+                    else
+                        flag = v2
+                        if not flag then
+                            continue
+                        end
+                    end
+
+                    local magnitude = (v2:GetPivot().Position - position).Magnitude
+
+                    if magnitude < huge then
+                        huge = magnitude
+                        v = v2
+                    end
+                end
+
+                if v then
+                    if genv.AutoChestTarget ~= v then
+                        genv.AutoChestTarget = v
+                        handlers:Tween(v:GetPivot())
+                        return
+                    end
+
+                    return
+                end
+
+                genv.AutoChestTarget = nil
+
+                if genv.AutoFarmChestHop then
+                    handlers:Hop()
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoFactory = function()
+    if genv.AutoFactory then
+        handlers:Try(function()
+            local connectionEnemies = handlers:GetConnectionEnemies("Core")
+
+            if connectionEnemies then
+                handlers:Tween(CFrame.new(448.46756, 199.356781, -441.389252))
+
+                repeat
+                    task.wait(0.03)
+                    tbl.Kill(connectionEnemies, true)
+                until connectionEnemies.Humanoid.Health <= 0 or genv.AutoFactory == false
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoPirateRaid = function()
+    if genv.AutoPirateRaid then
+        handlers:Try(function()
+            local character = game.Players.LocalPlayer.Character
+
+            if character and character:FindFirstChild("HumanoidRootPart") then
+                local enemies = workspace:FindFirstChild("Enemies")
+
+                if enemies then
+                    local v, v2, v3 = pairs(enemies:GetChildren())
+                    local v4
+                    local exitTo
+
+                    for _, v5 in v, v2, v3 do
+                        if v5:FindFirstChild("Humanoid") then
+                            if v5:FindFirstChild("HumanoidRootPart") then
+                                if not (v5.Humanoid.Health > 0) then
+                                    v4 = nil
+                                else
+                                    if handlers:IsCastleMob(v5.Name) then
+                                        exitTo = 1
+                                        break
+                                    end
+                                    v4 = nil
+                                end
+                            else
+                                v4 = nil
+                            end
+                        else
+                            v4 = nil
+                        end
+                    end
+
+                    if exitTo == 1 then
+                        v4 = t3_2
+                    end
+
+                    if v4 then
+                        while true do
+                            task.wait(0.03)
+
+                            if genv.AutoPirateRaid then
+                                if v4:FindFirstChild("HumanoidRootPart") then
+                                    handlers:Tween(v4.HumanoidRootPart.CFrame * CFrame.new(0, 10, 0))
+
+                                    if tbl.Kill then
+                                        tbl.Kill(v4, true)
+                                    end
+                                end
+
+                                if v4.Parent then
+                                    if not (v4.Humanoid.Health <= 0) then
+                                        if genv.AutoPirateRaid then
+                                            continue
+                                        end
+                                        return
+                                    end
+
+                                    break
+                                end
+
+                                return
+                            end
+
+                            return
+                        end
+                    end
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoEliteHunter = function()
+    if genv.AutoEliteHunter then
+        handlers:Try(function()
+            if handlers:HasQuest() then
+                if handlers:QuestMentionsAny({ "Diablo", "Deandre", "Urban" }) then
+                    local enemies = game:GetService("Workspace").Enemies
+
+                    if
+                        enemies:FindFirstChild("Diablo")
+                        or enemies:FindFirstChild("Deandre")
+                        or enemies:FindFirstChild("Urban")
+                    then
+                        local v, v2, v3 = pairs(enemies:GetChildren())
+
+                        for _, v4 in v, v2, v3 do
+                            if
+                                (v4.Name == "Diablo" or v4.Name == "Deandre" or v4.Name == "Urban")
+                                and v4:FindFirstChild("Humanoid")
+                                and v4:FindFirstChild("HumanoidRootPart")
+                                and v4.Humanoid.Health > 0
+                            then
+                                repeat
+                                    task.wait(0.03)
+                                    tbl.Kill(v4, genv.AutoEliteHunter)
+                                until genv.AutoEliteHunter == false or v4.Humanoid.Health <= 0 or not v4.Parent
+                            end
+                        end
+
+                        return
+                    end
+
+                    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+                    if ReplicatedStorage:FindFirstChild("Diablo") then
+                        handlers:Tween(ReplicatedStorage.Diablo.HumanoidRootPart.CFrame * CFrame.new(2, 20, 2))
+                        return
+                    end
+
+                    if ReplicatedStorage:FindFirstChild("Deandre") then
+                        handlers:Tween(ReplicatedStorage.Deandre.HumanoidRootPart.CFrame * CFrame.new(2, 20, 2))
+                        return
+                    end
+
+                    if ReplicatedStorage:FindFirstChild("Urban") then
+                        handlers:Tween(ReplicatedStorage.Urban.HumanoidRootPart.CFrame * CFrame.new(2, 20, 2))
+                        return
+                    end
+                end
+
+                return
+            end
+
+            if genv.AutoEliteHunterHop then
+                if handlers:Comm("EliteHunter") ~= "I don't have anything for you right now. Come back later." then
+                    handlers:Comm("EliteHunter")
+                    return
+                end
+                handlers:Hop()
+                return
+            end
+
+            handlers:Comm("EliteHunter")
+        end)
+    end
+end
+
+handlers.CheckAutoUnHaki = function()
+    if genv.AutoUnHaki then
+        handlers:Try(function()
+            if workspace:FindFirstChild("Map") then
+                local summoner = workspace.Map:FindFirstChild("Boat Castle"):FindFirstChild("Summoner")
+
+                if summoner and summoner:FindFirstChild("Circle") then
+                    local v, v2, v3 = pairs(summoner.Circle:GetChildren())
+
+                    for _, v4 in v, v2, v3 do
+                        if v4.Name == "Part" then
+                            local part = v4:FindFirstChild("Part")
+
+                            if not handlers:ValidColor(part) then
+                                handlers:AuraSkin(handlers:HakiCalculate(v4))
+
+                                repeat
+                                    task.wait(0.03)
+                                    handlers:Tween(v4.CFrame)
+                                until handlers:ValidColor(part) or not genv.AutoUnHaki
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoAttackRipIndra = function()
+    if genv.AutoAttackRipIndra then
+        handlers:Try(function()
+            local ripIndraTrueForm = game:GetService("Workspace").Enemies:FindFirstChild("rip_indra True Form")
+
+            if ripIndraTrueForm then
+                repeat
+                    task.wait(0.03)
+                    tbl.Kill(ripIndraTrueForm, genv.AutoAttackRipIndra)
+                    if not (genv.AutoAttackRipIndra and ripIndraTrueForm.Parent) then
+                        break
+                    end
+                until ripIndraTrueForm.Humanoid.Health <= 0
+
+                return
+            end
+
+            handlers:Tween(CFrame.new(-5344.822265625, 423.98541259766, -2725.0930175781))
+        end)
+    end
+end
+
+handlers.CheckAutoTradeBone = function()
+    if genv.AutoTradeBone then
+        handlers:Comm(unpack({ "Bones", "Buy", 1, 1 }))
+    end
+end
+
+handlers.CheckAutoSoulReaper = function()
+    if genv.AutoSoulReaper then
+        handlers:Try(function()
+            local connectionEnemies = handlers:GetConnectionEnemies("Soul Reaper")
+
+            if connectionEnemies then
+                handlers:Borrow("AutoSoulReaper", "AutoFarm", false)
+
+                while true do
+                    task.wait(0.03)
+                    tbl.Kill(connectionEnemies, genv.AutoSoulReaper)
+
+                    if connectionEnemies.Parent then
+                        if not (connectionEnemies.Humanoid.Health <= 0) then
+                            if genv.AutoSoulReaper then
+                                continue
+                            end
+                            return
+                        end
+
+                        return
+                    end
+
+                    break
+                end
+
+                return
+            end
+
+            if handlers:GetBP("Hallow Essence") then
+                handlers:Borrow("AutoSoulReaper", "AutoFarm", false)
+                local cframe = CFrame.new(-8932.322, 146.8315, 6062.55)
+
+                while true do
+                    task.wait(0.1)
+                    handlers:Tween(cframe)
+                    local autoSoulReaper = genv.AutoSoulReaper
+                    local flag = not autoSoulReaper
+
+                    if autoSoulReaper then
+                        flag = plr.Character
+
+                        if flag then
+                            flag = plr.Character:FindFirstChild("HumanoidRootPart")
+
+                            if flag then
+                                if (plr.Character.HumanoidRootPart.Position - cframe.Position).Magnitude <= 8 then
+                                    handlers:EquipWeapon("Hallow Essence")
+                                    return
+                                end
+                                continue
+                            end
+                        end
+                    end
+
+                    if flag then
+                        break
+                    end
+                end
+
+                handlers:EquipWeapon("Hallow Essence")
+                return
+            end
+
+            local now = tick()
+            local soulReaperBuyAt = tbl.SoulReaperBuyAt
+            local num
+
+            if soulReaperBuyAt then
+                if soulReaperBuyAt <= now then
+                    tbl.SoulReaperBuyAt = tick() + 2
+                    num = tonumber(handlers:Comm("Bones", "Check"))
+
+                    if num and num >= 50 then
+                        handlers:Comm("Bones", "Buy", 1, 1)
+                    end
+                end
+            elseif now >= 0 then
+                tbl.SoulReaperBuyAt = tick() + 2
+                num = tonumber(handlers:Comm("Bones", "Check"))
+
+                if num and num >= 50 then
+                    handlers:Comm("Bones", "Buy", 1, 1)
+                end
+            end
+
+            if handlers:GetBP("Hallow Essence") then
+                return
+            end
+            handlers:Borrow("AutoSoulReaper", "FarmMode", "Farm Bones")
+            handlers:Borrow("AutoSoulReaper", "AutoFarm", true)
+        end)
+    end
+end
+
+handlers.CheckAutoAttackSoulReaper = function()
+    handlers:Try(function()
+        local connectionEnemies = handlers:GetConnectionEnemies("Soul Reaper")
+
+        if connectionEnemies then
+            handlers:Borrow("AutoAttackSoulReaper", "AutoFarm", false)
+
+            while true do
+                task.wait(0.03)
+                tbl.Kill(connectionEnemies, genv.AutoAttackSoulReaper)
+
+                if connectionEnemies.Parent then
+                    if not (connectionEnemies.Humanoid.Health <= 0) then
+                        if genv.AutoAttackSoulReaper then
+                            continue
+                        end
+                        return
+                    end
+
+                    break
+                end
+
+                return
+            end
+
+            return
+        end
+
+        handlers:Release("AutoAttackSoulReaper")
+    end)
+end
+
+handlers.CheckAutoSummonSoulReaper = function()
+    handlers:Try(function()
+        if handlers:GetConnectionEnemies("Soul Reaper") then
+            handlers:Release("AutoSummonSoulReaper")
+            return
+        end
+
+        if handlers:GetBP("Hallow Essence") then
+            handlers:Borrow("AutoSummonSoulReaper", "AutoFarm", false)
+            local cframe = CFrame.new(-8932.322, 146.8315, 6062.55)
+            local localPlayer = game.Players.LocalPlayer
+
+            if localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                if not ((localPlayer.Character.HumanoidRootPart.Position - cframe.Position).Magnitude <= 8) then
+                    handlers:Tween(cframe)
+                else
+                    handlers:EquipWeapon("Hallow Essence")
+                end
+            end
+        else
+            handlers:Release("AutoSummonSoulReaper")
+
+            if tick() >= (tbl.SoulReaperBuyAt or 0) then
+                tbl.SoulReaperBuyAt = tick() + 2
+                local num = tonumber(handlers:Comm("Bones", "Check"))
+
+                if num and num >= 50 then
+                    handlers:Comm("Bones", "Buy", 1, 1)
+                end
+            end
+        end
+    end)
+end
+
+handlers.CheckAutoAttackDarkbeard = function()
+    handlers:Try(function()
+        local connectionEnemies = handlers:GetConnectionEnemies("Darkbeard")
+
+        if connectionEnemies then
+            handlers:Borrow("AutoAttackDarkbeard", "AutoFarm", false)
+
+            while true do
+                task.wait(0.03)
+                tbl.Kill(connectionEnemies, genv.AutoAttackDarkbeard)
+
+                if connectionEnemies.Parent then
+                    if not (connectionEnemies.Humanoid.Health <= 0) then
+                        if genv.AutoAttackDarkbeard then
+                            continue
+                        end
+                        return
+                    end
+
+                    break
+                end
+
+                return
+            end
+
+            return
+        end
+
+        handlers:Release("AutoAttackDarkbeard")
+    end)
+end
+
+handlers.CheckAutoSummonDarkbeard = function()
+    handlers:Try(function()
+        if handlers:GetConnectionEnemies("Darkbeard") then
+            handlers:Release("AutoSummonDarkbeard")
+            return
+        end
+
+        if handlers:GetBP("Fist of Darkness") then
+            local darkbeardArena = workspace.Map:FindFirstChild("DarkbeardArena")
+
+            if darkbeardArena then
+                local summoner = darkbeardArena:FindFirstChild("Summoner")
+
+                if summoner then
+                    local detection = summoner:FindFirstChild("Detection")
+
+                    if detection then
+                        handlers:Borrow("AutoSummonDarkbeard", "AutoFarm", false)
+                        local character = game.Players.LocalPlayer.Character
+
+                        if character then
+                            if character:FindFirstChild("HumanoidRootPart") then
+                                if not ((detection.Position - character.HumanoidRootPart.Position).Magnitude <= 5) then
+                                    handlers:Tween(detection.CFrame)
+                                    return
+                                end
+                                local fistOfDarkness = character:FindFirstChild("Fist of Darkness")
+
+                                if fistOfDarkness then
+                                    firetouchinterest(fistOfDarkness.Handle, detection, 0)
+                                    firetouchinterest(fistOfDarkness.Handle, detection, 1)
+                                    firetouchinterest(character.HumanoidRootPart, detection, 0)
+                                    firetouchinterest(character.HumanoidRootPart, detection, 1)
+                                    return
+                                end
+
+                                handlers:EquipWeapon("Fist of Darkness")
+                                return
+                            end
+
+                            return
+                        end
+
+                        return
+                    end
+                end
+            end
+
+            return
+        end
+
+        handlers:Release("AutoSummonDarkbeard")
+    end)
+end
+
+handlers.CheckHopFindDarkbeard = function()
+    handlers:Try(function()
+        if handlers:GetConnectionEnemies("Darkbeard") then
+            return
+        end
+
+        if genv.AutoSummonDarkbeard and handlers:GetBP("Fist of Darkness") then
+            return
+        end
+        local now = tick()
+        local darkbeardHopAt = tbl.DarkbeardHopAt
+
+        if darkbeardHopAt then
+            if now < darkbeardHopAt then
+                return
+            end
+        elseif now < 0 then
+            return
+        end
+
+        tbl.DarkbeardHopAt = tick() + 10
+        handlers:Hop()
+    end)
+end
+
+handlers.CheckTryLucky = function()
+    if genv.TryLucky then
+        local cframe = CFrame.new(-8761.3154296875, 164.85829162598, 6161.1567382813)
+        if plr.Character.HumanoidRootPart.CFrame ~= cframe then
+            handlers:Tween(CFrame.new(-8761.3154296875, 164.85829162598, 6161.1567382813))
+            return
+        end
+
+        if plr.Character.HumanoidRootPart.CFrame == cframe then
+            handlers:Comm("gravestoneEvent", 1)
+        end
+    end
+end
+
+handlers.CheckPraying = function()
+    if genv.Praying then
+        local cframe = CFrame.new(-8761.3154296875, 164.85829162598, 6161.1567382813)
+        if plr.Character.HumanoidRootPart.CFrame ~= cframe then
+            handlers:Tween(CFrame.new(-8761.3154296875, 164.85829162598, 6161.1567382813))
+            return
+        end
+
+        if plr.Character.HumanoidRootPart.CFrame == cframe then
+            handlers:Comm("gravestoneEvent", 2)
+        end
+    end
+end
+
+handlers.CheckAutoDoughKing = function()
+    if genv.AutoDoughKing then
+        handlers:Try(function()
+            local v = handlers:DoughKingGate()
+            local v2 = handlers:DoughKingPhase()
+            local autoDoughKing = tbl.Borrowed and tbl.Borrowed.AutoDoughKing
+            local flag = v2 == "gate" or v2 == "pregate"
+            handlers:Borrow("AutoDoughKing", "AutoEliteHunter", v2 == "elite")
+            handlers:Borrow("AutoDoughKing", "AutoFarmChest", v2 == "chest")
+
+            if flag then
+                handlers:Borrow("AutoDoughKing", "FarmMode", "Farm Katakuri")
+            end
+
+            handlers:Borrow("AutoDoughKing", "AutoFarm", flag)
+
+            if not autoDoughKing or v.Phase ~= v2 then
+                v.Phase = v2
+
+                tbl.TBoy:Notify({
+                    "GGXL6887 Notification",
+                    "Dough King: "
+                        .. ({
+                            boss = "Fighting Dough King",
+                            gate = "Sweet Chalice ready, farming Cake mobs to open the portal",
+                            cocoa = "Farming Conjured Cocoa (" .. tostring(handlers:GetM("Conjured Cocoa")) .. "/10)",
+                            craft = "Crafting Sweet Chalice",
+                            elite = "Hunting the Elite for God's Chalice",
+                            pregate = "No God's Chalice yet, farming Cake mobs while waiting for an Elite",
+                            chest = "No God's Chalice yet, collecting chests while waiting for an Elite",
+                        })[v2],
+                    5,
+                    Image = _G.imageLogo,
+                })
+            end
+
+            if v2 ~= "boss" then
+                if v2 ~= "gate" then
+                    if v2 ~= "cocoa" then
+                        if v2 ~= "craft" then
+                            if
+                                v2 == "elite"
+                                and handlers:HasQuest()
+                                and not handlers:QuestMentionsAny({ "Diablo", "Deandre", "Urban" })
+                                and v.AbandonAt <= tick()
+                            then
+                                v.AbandonAt = tick() + 3
+                                handlers:Comm("AbandonQuest")
+                            end
+
+                            return
+                        end
+
+                        if v.CraftAt <= tick() then
+                            v.CraftAt = tick() + 2
+                            handlers:Comm("SweetChaliceNpc")
+                        end
+                    else
+                        local connectionEnemies =
+                            handlers:GetConnectionEnemies({ "Cocoa Warrior", "Chocolate Bar Battler" })
+
+                        if connectionEnemies then
+                            while true do
+                                task.wait(0.03)
+                                tbl.Kill(connectionEnemies, genv.AutoDoughKing)
+
+                                if genv.AutoDoughKing ~= false then
+                                    if connectionEnemies.Parent then
+                                        if not (connectionEnemies.Humanoid.Health <= 0) then
+                                            if not (handlers:GetM("Conjured Cocoa") >= 10) then
+                                                continue
+                                            end
+                                            return
+                                        end
+
+                                        return
+                                    end
+
+                                    return
+                                end
+
+                                break
+                            end
+
+                            return
+                        end
+
+                        handlers:Tween(CFrame.new(402.71890258789062, 81.060501098632812, -12259.54296875))
+                    end
+                elseif v.Ready and v.OpenAt <= tick() then
+                    v.OpenAt = tick() + 3
+                    handlers:EquipWeapon("Sweet Chalice")
+                    task.wait(0.2)
+                    handlers:Comm("CakePrinceSpawner")
+                    v.CheckAt = 0
+                end
+            else
+                local connectionEnemies = handlers:GetConnectionEnemies("Dough King")
+
+                if connectionEnemies then
+                    while true do
+                        task.wait(0.03)
+                        tbl.Kill(connectionEnemies, genv.AutoDoughKing)
+
+                        if genv.AutoDoughKing and connectionEnemies.Parent then
+                            if not (connectionEnemies.Humanoid.Health <= 0) then
+                                continue
+                            end
+                            break
+                        end
+
+                        return
+                    end
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoAttackDoughKing = function()
+    if genv.AutoAttackDoughKing then
+        handlers:Try(function()
+            local v = handlers
+            local connectionEnemies = handlers:GetConnectionEnemies("Dough King")
+
+            if connectionEnemies then
+                repeat
+                    task.wait(0.03)
+                    tbl.Kill(connectionEnemies, genv.AutoAttackDoughKing)
+                until not genv.AutoAttackDoughKing
+                    or not connectionEnemies.Parent
+                    or connectionEnemies.Humanoid.Health <= 0
+
+                return
+            end
+
+            handlers:Tween(
+                CFrame.new(
+                    -2151.82153,
+                    149.315704,
+                    -12404.9053,
+                    0.087131381,
+                    0,
+                    -0.996196866,
+                    0,
+                    1,
+                    0,
+                    0.996196866,
+                    0,
+                    0.087131381
+                )
+            )
+        end)
+    end
+end
+
+handlers.CheckSummonTyrant = function()
+    if genv.SummonTyrant and handlers:CheckEye() then
+        handlers:Try(function()
+            for _, v in ipairs(CFrameTyrant) do
+                if not genv.SummonTyrant then
+                    break
+                end
+                handlers:Tween(v)
+                task.wait(2)
+
+                if plr.Character then
+                    local humanoidRootPart = plr.Character:FindFirstChild("HumanoidRootPart")
+
+                    if humanoidRootPart and (v.Position - humanoidRootPart.Position).Magnitude <= 200 then
+                        MousePos = v.Position
+                        local skullGuitar = plr.Backpack:FindFirstChild("Skull Guitar")
+                            or plr.Character:FindFirstChild("Skull Guitar")
+
+                        if genv.GuitarSummon and skullGuitar then
+                            if not plr.Character:FindFirstChild("Skull Guitar") then
+                                local skullGuitar2 = plr.Backpack:FindFirstChild("Skull Guitar")
+
+                                if skullGuitar2 then
+                                    plr.Character.Humanoid:EquipTool(skullGuitar2)
+                                    task.wait(0.3)
+                                end
+                            end
+                        else
+                            handlers:UseSelectedSkill(nil, function()
+                                return genv.SummonTyrant
+                            end)
+                        end
+                    end
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoAttackTyrant = function()
+    if genv.AutoAttackTyrant then
+        handlers:Try(function()
+            local tyrantOfTheSkies = game:GetService("Workspace").Enemies:FindFirstChild("Tyrant of the Skies")
+
+            if tyrantOfTheSkies then
+                repeat
+                    task.wait(0.03)
+                    tbl.Kill(tyrantOfTheSkies, genv.AutoAttackTyrant)
+                until not genv.AutoAttackTyrant or not tyrantOfTheSkies.Parent or tyrantOfTheSkies.Humanoid.Health <= 0
+
+                return
+            end
+
+            handlers:Tween(CFrame.new(-16268.287, 152.616, 1390.773))
+        end)
+    end
+end
+
+handlers.Borrow = function(arg, arg2, arg3, applied)
+    if genv[arg2] then
+        local borrowed = tbl.Borrowed
+
+        if not borrowed then
+            borrowed = {}
+            tbl.Borrowed = borrowed
+        end
+
+        local tbl2 = borrowed[arg2]
+
+        if not tbl2 then
+            tbl2 = {}
+            borrowed[arg2] = tbl2
+        end
+
+        local tbl3 = tbl2[arg3]
+        local v = genv[arg3]
+
+        if tbl3 then
+            if v ~= tbl3.Applied then
+                tbl3.Old = v
+            end
+        else
+            tbl3 = { Old = v }
+            tbl2[arg3] = tbl3
+        end
+
+        genv[arg3] = applied
+        tbl3.Applied = applied
+        return true
+    end
+
+    return false
+end
+
+handlers.Release = function(arg, arg2)
+    if tbl.Borrowed then
+        local v = tbl.Borrowed[arg2]
+
+        if v then
+            tbl.Borrowed[arg2] = nil
+
+            for k, v2 in pairs(v) do
+                if genv[k] == v2.Applied then
+                    genv[k] = v2.Old
+                end
+            end
+        end
+    end
+end
+
+handlers.CheckBorrowed = function()
+    local borrowed = tbl.Borrowed
+
+    if borrowed then
+        local v, v2, v3 = pairs(borrowed)
+
+        for k in v, v2, v3 do
+            if not genv[k] then
+                handlers:Release(k)
+            end
+        end
+    end
+end
+
+handlers.SetTyrantPhase = function(arg, arg2)
+    handlers:Borrow("AutoFullyTyrant", "AutoAttackTyrant", arg2 == "attack")
+    handlers:Borrow("AutoFullyTyrant", "SummonTyrant", arg2 == "summon")
+
+    if arg2 == "farm" then
+        handlers:Borrow("AutoFullyTyrant", "FarmMode", "Farm Tyrant of the Skies")
+    end
+
+    handlers:Borrow("AutoFullyTyrant", "AutoFarm", arg2 == "farm")
+end
+
+handlers.DoughKingGate = function()
+    local doughKing = tbl.DoughKing
+
+    if not doughKing then
+        doughKing = { CheckAt = 0, OpenAt = 0, CraftAt = 0, AbandonAt = 0 }
+        tbl.DoughKing = doughKing
+    end
+
+    if not (doughKing.CheckAt <= tick()) then
+        return doughKing
+    end
+    doughKing.CheckAt = tick() + 2
+    local CakePrinceSpawner = handlers:Comm("CakePrinceSpawner", true)
+
+    if type(CakePrinceSpawner) == "string" then
+        doughKing.Ready = string.find(string.lower(CakePrinceSpawner), "open the portal now", 1, true) ~= nil
+        doughKing.Left = tonumber(string.match(CakePrinceSpawner, "%d+"))
+    end
+
+    return doughKing
+end
+
+handlers.DoughKingPhase = function()
+    if handlers:GetConnectionEnemies("Dough King") then
+        return "boss"
+    end
+
+    if handlers:GetBP("Sweet Chalice") then
+        return "gate"
+    end
+    local v = handlers
+    local flag = handlers:GetM("Conjured Cocoa") < 10
+
+    if handlers:GetBP("God's Chalice") then
+        if flag then
+            return "cocoa"
+        end
+        return "craft"
+    end
+
+    local enemies = workspace:FindFirstChild("Enemies")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+    for _, v2 in ipairs({ "Diablo", "Deandre", "Urban" }) do
+        if enemies and enemies:FindFirstChild(v2) then
+            return "elite"
+        end
+
+        if ReplicatedStorage:FindFirstChild(v2) then
+            return "elite"
+        end
+    end
+
+    if flag then
+        return "cocoa"
+    end
+    local v2 = handlers:DoughKingGate()
+    if v2.Ready then
+        return "chest"
+    end
+
+    if v2.Left and v2.Left <= 50 then
+        return "chest"
+    end
+    return "pregate"
+end
+
+handlers.CheckAutoFullyTyrant = function()
+    if genv.AutoFullyTyrant then
+        handlers:Try(function()
+            if game:GetService("Workspace").Enemies:FindFirstChild("Tyrant of the Skies") then
+                handlers:SetTyrantPhase("attack")
+                return
+            end
+
+            if handlers:CheckEye() then
+                handlers:SetTyrantPhase("summon")
+                return
+            end
+            handlers:SetTyrantPhase("farm")
+        end)
+    end
+end
+
+handlers.GoToMobSpawn = function(arg, arg2)
+    if plr.Character then
+        local humanoidRootPart = plr.Character:FindFirstChild("HumanoidRootPart")
+
+        if humanoidRootPart then
+            if World3 and arg2.Position.Y < -1500 and (arg2.Position - humanoidRootPart.Position).Magnitude > 10000 then
+                handlers:CheckNearestPortal()
+                local v = ipairs
+                local portalsFull = tbl.PortalsFull or {}
+                local v2
+
+                for _, v3 in v(portalsFull) do
+                    if v3.Name == "Submarine Worker" then
+                        v2 = v3
+                    end
+                end
+
+                if v2 then
+                    if not ((humanoidRootPart.Position - v2.CF.Position).Magnitude <= 15) then
+                        handlers:Tween(v2.CF)
+                        return
+                    end
+                    handlers:UsePortal(v2)
+                    return
+                end
+            end
+
+            handlers:Tween(arg2)
+        end
+    end
+end
+
+handlers.CheckAutoKillMob = function()
+    if genv.AutoKillMob then
+        handlers:Try(function()
+            local selectMob = genv.SelectMob
+
+            if selectMob then
+                local v, v2, v3 = pairs(game:GetService("Workspace").Enemies:GetChildren())
+                local flag = false
+
+                for _, v4 in v, v2, v3 do
+                    if
+                        v4.Name == selectMob
+                        and v4:FindFirstChild("Humanoid")
+                        and v4:FindFirstChild("HumanoidRootPart")
+                        and v4.Humanoid.Health > 0
+                    then
+                        local flag2
+
+                        repeat
+                            game:GetService("RunService").Heartbeat:Wait()
+                            tbl.Kill(v4, genv.AutoKillMob)
+                            local autoKillMob = genv.AutoKillMob
+                            flag2 = not autoKillMob
+
+                            if autoKillMob then
+                                flag2 = genv.SelectMob ~= selectMob
+                            end
+
+                            flag2 = flag2 or not v4.Parent or v4.Humanoid.Health <= 0
+                            flag = true
+                        until flag2
+                    end
+                end
+
+                if not flag and genv.AutoKillMob then
+                    local v4 = tbl.MobCFrame[selectMob]
+                    if v4 then
+                        handlers:GoToMobSpawn(v4)
+                        return
+                    end
+                end
+
+                return
+            end
+
+            if tick() - (tbl.MobNotifiedAt or 0) > 10 then
+                tbl.MobNotifiedAt = tick()
+                tbl.TBoy:Notify({ "GGXL6887 Notification", "Select a mob first", 5, Image = _G.imageLogo })
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoKillBoss = function()
+    if genv.AutoKillBoss then
+        handlers:Try(function()
+            if game:GetService("Workspace").Enemies:FindFirstChild(genv.SelectBoss) then
+                local v, v2, v3 = pairs(game:GetService("Workspace").Enemies:GetChildren())
+
+                for _, v4 in v, v2, v3 do
+                    if
+                        v4.Name == genv.SelectBoss
+                        and v4:FindFirstChild("Humanoid")
+                        and v4:FindFirstChild("HumanoidRootPart")
+                        and v4.Humanoid.Health > 0
+                    then
+                        local selectBoss = genv.SelectBoss
+
+                        repeat
+                            task.wait(0.03)
+                            tbl.Kill(v4, genv.AutoKillBoss)
+                            local autoKillBoss = genv.AutoKillBoss
+                            local flag = not autoKillBoss
+
+                            if autoKillBoss then
+                                if genv.SelectBoss ~= selectBoss then
+                                    break
+                                end
+                            elseif flag then
+                                break
+                            end
+                        until not v4.Parent or v4.Humanoid.Health <= 0
+                    end
+                end
+
+                return
+            end
+
+            if handlers:AcceptQuestBossStep(genv.SelectBoss) then
+                return
+            end
+            local v = game:GetService("ReplicatedStorage"):FindFirstChild(genv.SelectBoss)
+            if v and v:FindFirstChild("HumanoidRootPart") then
+                handlers:Tween(v.HumanoidRootPart.CFrame * CFrame.new(0, 30, 0))
+                return
+            end
+            local bossWaitCFrame = handlers:GetBossWaitCFrame(genv.SelectBoss)
+            if bossWaitCFrame then
+                handlers:Tween(bossWaitCFrame)
+                return
+            end
+            local now = tick()
+            if tbl.KillBossNoWaitAt and not (now - tbl.KillBossNoWaitAt >= 30) then
+                return
+            end
+            tbl.KillBossNoWaitAt = now
+
+            tbl.TBoy:Notify({
+                "GGXL6887 Notification",
+                "Kill Boss: no wait position saved for " .. tostring(genv.SelectBoss),
+                3,
+                Image = _G.imageLogo,
+            })
+        end)
+    end
+end
+
+handlers.AcceptQuestBossStep = function(arg, arg2)
+    if genv.AcceptQuestBoss then
+        if arg2 then
+            local v = handlers.BossQuestData[arg2]
+
+            if v then
+                if v.NPC then
+                    if v.Quest then
+                        if handlers:HasQuest() then
+                            return false
+                        end
+                        handlers:Tween(v.NPC)
+                        local character = game.Players.LocalPlayer.Character
+
+                        if character then
+                            local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+                            if humanoidRootPart and (humanoidRootPart.Position - v.NPC.Position).Magnitude <= 5 then
+                                handlers:Comm("StartQuest", v.Quest, v.Level)
+                                return true
+                            end
+                        end
+
+                        return true
+                    end
+
+                    return false
+                end
+
+                return false
+            end
+
+            return false
+        end
+
+        return false
+    end
+
+    return false
+end
+
+handlers.FindAliveEnemy = function(arg, arg2)
+    local enemies = game:GetService("Workspace").Enemies
+    local v = string.lower(arg2)
+
+    for _, child in pairs(enemies:GetChildren()) do
+        if
+            string.lower(child.Name) ~= v
+            or not (
+                child:FindFirstChild("Humanoid")
+                and child:FindFirstChild("HumanoidRootPart")
+                and child.Humanoid.Health > 0
+            )
+        then
+            continue
+        end
+        return child
+    end
+
+    return nil
+end
+
+handlers.GetKillAllBossSpots = function()
+    local tbl2 = {}
+
+    for _, v in ipairs({ "Saber Expert", "The Saw", "Cyborg", "Greybeard", "Vice Admiral", "Thunder God" }) do
+        if tbl.Item1BossCF then
+            local v2 = tbl.Item1BossCF[v]
+
+            if v2 then
+                table.insert(tbl2, { Name = v, CF = v2 })
+            end
+        end
+    end
+
+    for _, v in ipairs({ "Stone", "Hydra Leader", "Kilo Admiral", "Captain Elephant", "Beautiful Pirate" }) do
+        if BossPositions then
+            local v2 = BossPositions[v]
+
+            if v2 then
+                table.insert(tbl2, { Name = v, CF = v2 })
+            end
+        end
+    end
+
+    return tbl2
+end
+
+handlers.AdvanceKillAllBoss = function(arg, arg2, arg3)
+    arg2.Idx = arg2.Idx + 1
+    arg2.StartedAt = nil
+    arg2.ArrivedAt = nil
+    arg2.SpotIdx = nil
+    if not (arg3 < arg2.Idx) then
+        return
+    end
+    arg2.Idx = 1
+
+    if genv.AutoKillAllBossHop and not arg2.Killed then
+        handlers:Hop()
+    end
+
+    arg2.Killed = false
+end
+
+handlers.BossQuestData = {
+    ["The Gorilla King"] = {
+        Quest = "JungleQuest",
+        Level = 3,
+        NPC = CFrame.new(
+            -1679.80371,
+            49.5009117,
+            175.661697,
+            -0.514010727,
+            -0.0535622165,
+            0.856110096,
+            -0.00260799588,
+            0.998141527,
+            0.0608825237,
+            -0.85777998,
+            0.0290615484,
+            -0.513195157
+        ),
+        Wait = CFrame.new(
+            -1199.17664,
+            13.903801,
+            -549.05249,
+            0.906130135,
+            -4.25974385e-08,
+            -0.422999024,
+            5.89629039e-08,
+            1,
+            2.56043773e-08,
+            0.422999024,
+            -4.8142148e-08,
+            0.906130135
+        ),
+    },
+    Bobby = {
+        Quest = "BuggyQuest1",
+        Level = 3,
+        NPC = CFrame.new(
+            -1151.56506,
+            16.7516575,
+            3863.19092,
+            0.946799815,
+            0.024159776,
+            0.320914865,
+            -0.00474213017,
+            0.998117208,
+            -0.0611515455,
+            -0.321788073,
+            0.0563764535,
+            0.945131779
+        ),
+        Wait = CFrame.new(
+            -1121.70166,
+            52.1586723,
+            4124.39502,
+            0.950443387,
+            -9.38839761e-09,
+            -0.310897648,
+            1.34300491e-08,
+            1,
+            1.08592122e-08,
+            0.310897648,
+            -1.44964369e-08,
+            0.950443387
+        ),
+    },
+    ["The Saw"] = {
+        Wait = CFrame.new(
+            -769.685852,
+            4.94847965,
+            1604.67944,
+            -0.0518017933,
+            5.41322436e-08,
+            -0.998657405,
+            1.4233664e-08,
+            1,
+            5.34666995e-08,
+            0.998657405,
+            -1.14448824e-08,
+            -0.0518017933
+        ),
+    },
+    Yeti = {
+        Quest = "SnowQuest",
+        Level = 3,
+        NPC = CFrame.new(
+            1400.55371,
+            77.4878922,
+            -1311.27307,
+            -0.89496839,
+            -0.0172278397,
+            0.445796609,
+            -0.00393005274,
+            0.999519825,
+            0.0307366252,
+            -0.446112067,
+            0.0257562995,
+            -0.894606352
+        ),
+        Wait = CFrame.new(
+            1181.11804,
+            98.8322144,
+            -1618.54602,
+            -0.94928205,
+            7.81000487e-10,
+            -0.314425826,
+            -6.79558562e-11,
+            1,
+            2.68905964e-09,
+            0.314425826,
+            2.57404298e-09,
+            -0.94928205
+        ),
+    },
+    ["Mob Leader"] = {
+        Wait = CFrame.new(
+            -2881.59619,
+            4.11048317,
+            5429.34619,
+            0.978243232,
+            2.24414158e-08,
+            -0.207461372,
+            -4.82789133e-08,
+            1,
+            -1.19478173e-07,
+            0.207461372,
+            1.26894719e-07,
+            0.978243232
+        ),
+    },
+    ["Vice Admiral"] = {
+        Quest = "MarineQuest2",
+        Level = 2,
+        NPC = CFrame.new(
+            -4699.38623,
+            5.48474884,
+            4227.77197,
+            0.917414129,
+            0.00607327837,
+            -0.397887379,
+            0.0577609092,
+            0.987261772,
+            0.148249477,
+            0.393719345,
+            -0.158988491,
+            0.90537715
+        ),
+        Wait = CFrame.new(
+            -5013.63623,
+            14.2137327,
+            4388.13916,
+            -0.814227521,
+            3.41584583e-09,
+            0.580545843,
+            1.69194863e-08,
+            1,
+            1.78460766e-08,
+            -0.580545843,
+            2.43533034e-08,
+            -0.814227521
+        ),
+    },
+    ["Saber Expert"] = {
+        Wait = CFrame.new(
+            -1519.30798,
+            35.3654633,
+            -17.3815269,
+            0.798430085,
+            7.30180361e-08,
+            0.602087498,
+            -1.28065665e-08,
+            1,
+            -1.04291964e-07,
+            -0.602087498,
+            7.55591643e-08,
+            0.798430085
+        ),
+    },
+    Warden = {
+        Quest = "ImpelQuest",
+        Level = 1,
+        NPC = CFrame.new(
+            5320.61621,
+            19.8727493,
+            856.291626,
+            -0.265356004,
+            -0.0535960346,
+            0.962659717,
+            -0.00304577313,
+            0.99849534,
+            0.0547516122,
+            -0.96414578,
+            0.0115966089,
+            -0.26511997
+        ),
+        Wait = CFrame.new(
+            5624.30127,
+            2.13743305,
+            737.257568,
+            -0.0848840028,
+            9.9643664e-08,
+            -0.99639082,
+            -2.56867555e-10,
+            1,
+            1.00026476e-07,
+            0.99639082,
+            8.74658834e-09,
+            -0.0848840028
+        ),
+    },
+    ["Magma Admiral"] = {
+        Quest = "MagmaQuest",
+        Level = 3,
+        NPC = CFrame.new(
+            -5308.87305,
+            17.7839108,
+            8482.68457,
+            0.784365416,
+            -0.0153275738,
+            0.620109618,
+            -0.00401035091,
+            0.999548435,
+            0.0297790021,
+            -0.620286107,
+            -0.0258444827,
+            0.783949733
+        ),
+        Wait = CFrame.new(
+            -5622.30078,
+            55.1078415,
+            8658.55078,
+            -0.980936229,
+            -0.159539238,
+            -0.11095719,
+            -8.09994017e-05,
+            0.571307778,
+            -0.820735872,
+            0.194330305,
+            -0.805080533,
+            -0.560429394
+        ),
+    },
+    ["Fishman Lord"] = {
+        Quest = "FishmanQuest",
+        Level = 3,
+        NPC = CFrame.new(
+            61406.1445,
+            25.620491,
+            1626.79663,
+            0.353227794,
+            -0.049418699,
+            0.934231222,
+            0.00142024527,
+            0.998630941,
+            0.0522883013,
+            -0.935536206,
+            -0.0171428323,
+            0.352814347
+        ),
+        Wait = CFrame.new(
+            61351.2109,
+            65.2168121,
+            1031.65283,
+            0.997341216,
+            -1.4708867e-08,
+            -0.0728734732,
+            1.59214881e-08,
+            1,
+            1.60591753e-08,
+            0.0728734732,
+            -1.71767311e-08,
+            0.997341216
+        ),
+    },
+    Wysper = {
+        Quest = "SkyExp1Quest",
+        Level = 3,
+        NPC = CFrame.new(
+            -5949.06641,
+            5467.7417,
+            2086.51489,
+            -0.343230367,
+            0.00991117023,
+            0.939198971,
+            0,
+            0.999944329,
+            -0.0105522033,
+            -0.939251244,
+            -0.00362183666,
+            -0.343211263
+        ),
+        Wait = CFrame.new(
+            -6272.16406,
+            5472.79834,
+            1879.61023,
+            0.781209469,
+            4.01858991e-08,
+            0.624268949,
+            -8.29091107e-08,
+            1,
+            3.93796391e-08,
+            -0.624268949,
+            -8.2521332e-08,
+            0.781209469
+        ),
+    },
+    ["Thunder God"] = {
+        Quest = "SkyExp2Quest",
+        Level = 3,
+        NPC = CFrame.new(
+            -7033.18701,
+            5591.36426,
+            1353.09656,
+            -0.539051294,
+            -0.0856102556,
+            -0.837910891,
+            -0.0491534732,
+            0.996323109,
+            -0.0701735988,
+            0.840837479,
+            0.00335905841,
+            -0.541277289
+        ),
+        Wait = CFrame.new(
+            -7127.875,
+            5593.59521,
+            130.415924,
+            0.765583694,
+            -7.33309307e-08,
+            0.643336296,
+            4.83636198e-09,
+            1,
+            1.08230005e-07,
+            -0.643336296,
+            -7.97477213e-08,
+            0.765583694
+        ),
+    },
+    Cyborg = {
+        Quest = "FountainQuest",
+        Level = 3,
+        NPC = CFrame.new(
+            5263.62988,
+            75.6645355,
+            4087.68018,
+            0.400589734,
+            -0.14883174,
+            0.904089153,
+            0.0625972301,
+            0.988859415,
+            0.135050699,
+            -0.9141168,
+            0.0024935354,
+            0.40544337
+        ),
+        Wait = CFrame.new(
+            6271.02344,
+            7.59695482,
+            4955.90723,
+            -0.197684094,
+            3.70566653e-08,
+            0.980265796,
+            -2.08375317e-09,
+            1,
+            -3.82228897e-08,
+            -0.980265796,
+            -9.59868895e-09,
+            -0.197684094
+        ),
+    },
+    ["Ice Admiral"] = {
+        Wait = CFrame.new(
+            1212.38281,
+            21.0698185,
+            -1429.64062,
+            -0.84784925,
+            -7.81263694e-08,
+            -0.530237317,
+            -5.4623758e-08,
+            1,
+            -5.99989036e-08,
+            0.530237317,
+            -2.19064695e-08,
+            -0.84784925
+        ),
+    },
+    Greybeard = {
+        Wait = CFrame.new(
+            -4948.75098,
+            14.213706,
+            4160.19141,
+            0.0264272727,
+            -1.03236601e-07,
+            0.999650717,
+            3.1442795e-08,
+            1,
+            1.02441433e-07,
+            -0.999650717,
+            2.87245658e-08,
+            0.0264272727
+        ),
+    },
+    Diamond = {
+        Quest = "Area1Quest",
+        Level = 3,
+        NPC = CFrame.new(-427.5666809082, 73.313781738281, 1835.4208984375),
+        Wait = CFrame.new(-1576.7166748047, 198.59265136719, 13.724286079407),
+    },
+    Jeremy = {
+        Quest = "Area2Quest",
+        Level = 3,
+        NPC = CFrame.new(636.79943847656, 73.413787841797, 918.00415039063),
+        Wait = CFrame.new(2006.9261474609, 448.95666503906, 853.98284912109),
+    },
+    Orbitus = {
+        Quest = "MarineQuest3",
+        Level = 3,
+        NPC = CFrame.new(-2441.986328125, 73.359344482422, -3217.5324707031),
+        Wait = CFrame.new(-2172.7399902344, 103.32216644287, -4015.025390625),
+    },
+    ["Don Swan"] = { Wait = CFrame.new(2286.2004394531, 15.177839279175, 863.8388671875) },
+    ["Smoke Admiral"] = {
+        Quest = "IceSideQuest",
+        Level = 3,
+        NPC = CFrame.new(-5429.0473632813, 15.977565765381, -5297.9614257813),
+        Wait = CFrame.new(-5275.1987304688, 20.757257461548, -5260.6669921875),
+    },
+    ["Awakened Ice Admiral"] = {
+        Quest = "FrostQuest",
+        Level = 3,
+        NPC = CFrame.new(5668.9780273438, 28.519989013672, -6483.3520507813),
+        Wait = CFrame.new(6403.5439453125, 340.29766845703, -6894.5595703125),
+    },
+    ["Tide Keeper"] = {
+        Quest = "ForgottenQuest",
+        Level = 3,
+        NPC = CFrame.new(-3053.9814453125, 237.18954467773, -10145.0390625),
+        Wait = CFrame.new(-3795.6423339844, 105.88877105713, -11421.307617188),
+    },
+    Darkbeard = { Wait = CFrame.new(3677.08203125, 62.751937866211, -3144.8332519531) },
+    ["Cursed Captain"] = { Wait = CFrame.new(916.928589, 181.092773, 33422) },
+    Order = { Wait = CFrame.new(-6217.2021484375, 28.047645568848, -5053.1357421875) },
+    Stone = {
+        Quest = "PiratePortQuest",
+        Level = 3,
+        NPC = CFrame.new(-289.76705932617, 43.819011688232, 5579.9384765625),
+        Wait = CFrame.new(-1027.6512451172, 92.404174804688, 6578.8530273438),
+    },
+    ["Hydra Leader"] = {
+        Quest = "AmazonQuest2",
+        Level = 3,
+        NPC = CFrame.new(5821.89794921875, 1019.0950927734375, -73.719230651855469),
+        Wait = CFrame.new(5821.89794921875, 1019.0950927734375, -73.719230651855469),
+    },
+    ["Kilo Admiral"] = {
+        Quest = "MarineTreeIsland",
+        Level = 3,
+        NPC = CFrame.new(2179.3010253906, 28.731239318848, -6739.9741210938),
+        Wait = CFrame.new(2764.2233886719, 432.46154785156, -7144.4580078125),
+    },
+    ["Captain Elephant"] = {
+        Quest = "DeepForestIsland",
+        Level = 3,
+        NPC = CFrame.new(-13232.682617188, 332.40396118164, -7626.01171875),
+        Wait = CFrame.new(-13376.7578125, 433.28689575195, -8071.392578125),
+    },
+    ["Beautiful Pirate"] = {
+        Quest = "DeepForestIsland2",
+        Level = 3,
+        NPC = CFrame.new(-12682.096679688, 390.88653564453, -9902.1240234375),
+        Wait = CFrame.new(5283.609375, 22.56223487854, -110.78285217285),
+    },
+    ["Cake Queen"] = {
+        Quest = "IceCreamIslandQuest",
+        Level = 3,
+        NPC = CFrame.new(
+            -819.376709,
+            64.9259796,
+            -10967.2832,
+            -0.766061664,
+            0,
+            0.642767608,
+            0,
+            1,
+            0,
+            -0.642767608,
+            0,
+            -0.766061664
+        ),
+        Wait = CFrame.new(
+            -678.648804,
+            381.353943,
+            -11114.2012,
+            -0.908641815,
+            0.00149294338,
+            0.41757378,
+            0.00837114919,
+            0.999857843,
+            0.0146408929,
+            -0.417492568,
+            0.0167988986,
+            -0.90852499
+        ),
+    },
+    Longma = { Wait = CFrame.new(-10238.875976563, 389.7912902832, -9549.7939453125) },
+    ["Soul Reaper"] = { Wait = CFrame.new(-9524.7890625, 315.80429077148, 6655.7192382813) },
+}
+
+handlers.BossQuestData.Chef = handlers.BossQuestData.Bobby
+
+handlers.GetBossWaitCFrame = function(arg, arg2)
+    if arg2 then
+        local v = handlers.BossQuestData[arg2]
+        if v and v.Wait then
+            return v.Wait
+        end
+        local v2 = BossPositions
+
+        if v2 then
+            v2 = BossPositions[arg2]
+            if not v2 and tbl.Item1BossCF then
+                return tbl.Item1BossCF[arg2]
+            end
+        elseif tbl.Item1BossCF then
+            return tbl.Item1BossCF[arg2]
+        end
+
+        return v2
+    end
+
+    return nil
+end
+
+handlers.CheckAutoKillAllBoss = function()
+    if genv.AutoKillAllBoss then
+        handlers:Try(function()
+            local killAllBossSpots = handlers:GetKillAllBossSpots()
+
+            if #killAllBossSpots ~= 0 then
+                local killAllState = tbl.KillAllState
+
+                if not killAllState then
+                    killAllState = { Idx = 1, Killed = false }
+                    tbl.KillAllState = killAllState
+                end
+
+                if #killAllBossSpots < killAllState.Idx then
+                    killAllState.Idx = 1
+                end
+
+                local v = killAllBossSpots[killAllState.Idx]
+                local v2 = handlers:FindAliveEnemy(v.Name)
+
+                if v2 then
+                    killAllState.Killed = true
+                    tbl.Kill(v2, genv.AutoKillAllBoss)
+                    return
+                end
+
+                if handlers:AcceptQuestBossStep(v.Name) then
+                    return
+                end
+
+                if killAllState.SpotIdx ~= killAllState.Idx then
+                    killAllState.SpotIdx = killAllState.Idx
+                    killAllState.StartedAt = tick()
+                    killAllState.ArrivedAt = nil
+                end
+
+                handlers:Tween(v.CF)
+                local character = game.Players.LocalPlayer.Character
+                character = character and character:FindFirstChild("HumanoidRootPart")
+
+                if killAllState.ArrivedAt then
+                    if not (tick() - killAllState.ArrivedAt < 3) then
+                        handlers:AdvanceKillAllBoss(killAllState, #killAllBossSpots)
+                        return
+                    end
+                    return
+                end
+
+                if character and (character.Position - v.CF.Position).Magnitude <= 20 then
+                    killAllState.ArrivedAt = tick()
+                    return
+                end
+
+                if tick() - killAllState.StartedAt > 60 then
+                    handlers:AdvanceKillAllBoss(killAllState, #killAllBossSpots)
+                end
+            end
+        end)
+
+        return
+    end
+
+    tbl.KillAllState = nil
+end
+
+handlers.FishingJob = function(...)
+    local net = game:GetService("ReplicatedStorage").Modules.Net
+    local findFirstChild = net.FindFirstChild
+    local v = findFirstChild
+    local v2 = findFirstChild(net, "RF/JobsRemoteFunction")
+    if v2 then
+        return v2:InvokeServer("FishingNPC", select(2, ...))
+    end
+    return nil
+end
+
+handlers.CheckAutoBuyBait = function()
+    if genv.AutoBuyBait and genv.SelectedBait then
+        handlers:Try(function()
+            local selectedBait = genv.SelectedBait
+            local fishingData = plr.Data:FindFirstChild("FishingData")
+
+            if fishingData then
+                local attribute = fishingData:GetAttribute("SelectedBait")
+                if attribute and attribute ~= "None" then
+                    return
+                end
+            end
+
+            if not (handlers:CountFishingBait(selectedBait) > 0) then
+                game:GetService("ReplicatedStorage").Modules.Net
+                    :FindFirstChild("RF/Craft")
+                    :InvokeServer("Craft", selectedBait, 1, {})
+                return
+            end
+            handlers:Comm("LoadItem", selectedBait, { "Usables" })
+        end)
+    end
+end
+
+handlers.CheckAutoFishing = function()
+    if genv.AutoFishing then
+        handlers:Try(function()
+            local character = tbl.LocalPlayer.Character or tbl.LocalPlayer.CharacterAdded:Wait()
+            local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+
+            if humanoidRootPart then
+                local tool = character:FindFirstChildOfClass("Tool")
+                local v
+
+                if genv.SelectedRod then
+                    if tool and tool.Name == genv.SelectedRod then
+                        v = tool
+                    else
+                        v = tbl.LocalPlayer.Backpack:FindFirstChild(genv.SelectedRod)
+
+                        if v then
+                            character.Humanoid:EquipTool(v)
+                        else
+                            v = tool
+                            if not v then
+                                return
+                            end
+                        end
+                    end
+                else
+                    v = tool
+                    if not v then
+                        return
+                    end
+                end
+
+                local v2 = tbl.GetWaterHeight(humanoidRootPart.Position)
+                local v3, vector = tbl.Workspace:FindPartOnRayWithIgnoreList(
+                    Ray.new(character.Head.Position, humanoidRootPart.CFrame.LookVector * tbl.MaxDistance),
+                    { character, tbl.Workspace.Characters, tbl.Workspace.Enemies }
+                )
+                vector = vector and Vector3.new(vector.X, math.max(vector.Y, v2), vector.Z)
+                local attribute = v:GetAttribute("State")
+                local attribute2 = v:GetAttribute("ServerState")
+
+                if vector and (attribute == "ReeledIn" or attribute2 == "ReeledIn") then
+                    tbl.FishingRequest:InvokeServer("StartCasting")
+                    task.wait(0.03)
+                    tbl.FishingRequest:InvokeServer("CastLineAtLocation", vector, 100, true)
+                elseif attribute2 == "Biting" then
+                    tbl.FishingRequest:InvokeServer("Catching", true)
+                    task.wait(0.1)
+                    tbl.FishingRequest:InvokeServer("Catch", 1)
+                end
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoFishingQuest = function()
+    if genv.AutoFishingQuest then
+        handlers:Try(function()
+            handlers:FishingJob("Angler", "CheckQuest")
+            local Angler = handlers:FishingJob("Angler", "Speak")
+            if type(Angler) ~= "table" or Angler.canAccept or not Angler.IsInQuest then
+                handlers:FishingJob("Angler", "AskQuest")
+                return
+            end
+
+            if Angler.FailedAnglerQuest then
+                handlers:Comm("AbandonQuest")
+            end
+        end)
+    end
+end
+
+handlers.CheckAutoQuestComplete = function()
+    if genv.AutoQuestComplete then
+        handlers:Try(function()
+            handlers:FishingJob("Angler", "CheckQuest")
+        end)
+    end
+end
+
+handlers.CheckAutoSellFish = function()
+    if genv.AutoSellFish then
+        handlers:Try(function()
+            handlers:FishingJob("SellFish")
+        end)
+    end
+end
+
+handlers.CheckAutoSkillZ = function()
+    if genv.AutoSkillZ then
+        handlers:Try(function()
+            tbl.RFJobToolAbilities4:InvokeServer("Z", true)
+        end)
+    end
+end
+
+handlers.CheckFruitStock = function()
+    handlers:Try(function()
+        stockParagraph:SetDesc(handlers:getFruitStock())
+    end)
+end
+
+handlers.CheckRandomDevilFruit = function()
+    if genv.RandomDevilFruit then
+        game:GetService("ReplicatedStorage").Modules.Net
+            :FindFirstChild("RF/GachaNetworkRF")
+            :InvokeServer(unpack({ { Context = "Purchase", BoxName = "ZiolesGacha" } }))
+    end
+end
+
+handlers.CheckAutoDropFruit = function()
+    if genv.AutoDropFruit then
+        handlers:Try(function()
+            handlers:DropFruits()
+        end)
+    end
+end
+
+handlers.CheckAutoStoreFruit = function()
+    if genv.AutoStoreFruit then
+        handlers:Try(function()
+            handlers:UpdStFruit()
+        end)
+    end
+end
+
+handlers.CheckCollectFruit = function()
+    if genv.CollectFruit then
+        handlers:Try(function()
+            handlers:CollectFruits(genv.CollectFruit)
+        end)
+    end
+end
+
+handlers.CheckTeleportToFruit = function()
+    if genv.TeleportToFruit then
+        local v, v2, v3 = pairs(game.Workspace:GetChildren())
+
+        for _, v4 in v, v2, v3 do
+            if string.find(v4.Name, "Fruit") then
+                handlers:Tween(v4.Handle.CFrame)
+            end
+        end
+    end
+end
+
+handlers.CheckTeleportToFruit2 = function()
+    if genv.TeleportToFruit and genv.TeleportToFruitHop then
+        for _, child in pairs(game.Workspace:GetChildren()) do
+            if string.find(child.Name, "Fruit") then
+                handlers:Tween(child.Handle.CFrame)
+            elseif not string.find(child.Name, "Fruit") then
+                task.wait(1)
+                handlers:Hop()
+            end
+        end
+    end
+end
+
+handlers.SniperFruitFallback = {
+    "Rocket-Rocket",
+    "Spin-Spin",
+    "Blade-Blade",
+    "Spring-Spring",
+    "Bomb-Bomb",
+    "Smoke-Smoke",
+    "Spike-Spike",
+    "Flame-Flame",
+    "Ice-Ice",
+    "Sand-Sand",
+    "Dark-Dark",
+    "Eagle-Eagle",
+    "Diamond-Diamond",
+    "Light-Light",
+    "Rubber-Rubber",
+    "Ghost-Ghost",
+    "Magma-Magma",
+    "Quake-Quake",
+    "Buddha-Buddha",
+    "Love-Love",
+    "Creation-Creation",
+    "Spider-Spider",
+    "Sound-Sound",
+    "Phoenix-Phoenix",
+    "Portal-Portal",
+    "Lightning-Lightning",
+    "Pain-Pain",
+    "Blizzard-Blizzard",
+    "Gravity-Gravity",
+    "T-Rex-T-Rex",
+    "Mammoth-Mammoth",
+    "Dough-Dough",
+    "Shadow-Shadow",
+    "Venom-Venom",
+    "Gas-Gas",
+    "Control-Control",
+    "Spirit-Spirit",
+    "Leopard-Leopard",
+    "Yeti-Yeti",
+    "Kitsune-Kitsune",
+    "Dragon-Dragon",
+}
+
+handlers.FruitDisplayName = function(arg, arg2)
+    local v = string.match(arg2, "^(.+)%-%1$")
+    if v then
+        return v
+    end
+    return arg2
+end
+
+handlers.SniperFruitOptions = function(arg, arg2)
+    local tbl2 = {}
+    local tbl3 = {}
+    local v, v2, v3 = ipairs(arg2)
+
+    for _, v4 in v, v2, v3 do
+        local v5 = handlers:FruitDisplayName(v4)
+
+        if not tbl2[v5] then
+            tbl2[v5] = true
+            table.insert(tbl3, v5)
+        end
+    end
+
+    table.sort(tbl3)
+    return tbl3
+end
+
+handlers.GetSniperShopFruits = function(arg, arg2)
+    local GetFruits = handlers:Comm("GetFruits", arg2)
+    local tbl2 = {}
+    if type(GetFruits) ~= "table" then
+        return tbl2
+    end
+
+    for _, GetFruit in pairs(GetFruits) do
+        if type(GetFruit) == "table" and type(GetFruit.Name) == "string" then
+            table.insert(tbl2, GetFruit)
+        end
+    end
+
+    return tbl2
+end
+
+handlers.SniperNotify = function(arg, arg2, arg3, arg4)
+    tbl.SniperNotifyAt = tbl.SniperNotifyAt or {}
+    local v = tbl.SniperNotifyAt[arg2]
+    if v and tick() - v < arg4 then
+        return
+    end
+    tbl.SniperNotifyAt[arg2] = tick()
+    tbl.TBoy:Notify({ "GGXL6887 Notification", arg3, 3, Image = _G.imageLogo })
+end
+
+handlers.RefreshSniperFruitList = function()
+    handlers:Try(function()
+        local tbl2 = {}
+        local v, v2, v3 = ipairs({ false, true })
+
+        for _, v4 in v, v2, v3 do
+            local v5, v6, v7 = ipairs(handlers:GetSniperShopFruits(v4))
+
+            for _, v8 in v5, v6, v7 do
+                table.insert(tbl2, v8.Name)
+            end
+        end
+
+        if #tbl2 > 0 and tbl.SniperFruitDropdown then
+            tbl.SniperFruitDropdown:Refresh(handlers:SniperFruitOptions(tbl2))
+        end
+    end)
+end
+
+handlers.CheckAutoBuyFruitSniper = function()
+    if genv.AutoBuyFruitSniper then
+        handlers:Try(function()
+            if tbl.SniperLastTry and tick() - tbl.SniperLastTry < 3 then
+                return
+            end
+            tbl.SniperLastTry = tick()
+            local selectFruit = genv.SelectFruit
+
+            if selectFruit and selectFruit ~= "" then
+                local v, v2, v3 = ipairs({ false, true })
+                local name_
+                local v4
+                local v5
+                local exitTo
+
+                for _, v6 in v, v2, v3 do
+                    local v7, v8, v9 = ipairs(handlers:GetSniperShopFruits(v6))
+
+                    for _, v10 in v7, v8, v9 do
+                        if handlers:FruitDisplayName(v10.Name) == selectFruit then
+                            name_ = v10.Name
+
+                            if v10.OnSale and not v4 then
+                                v4 = v10
+                                v5 = v6
+                            end
+                        end
+                    end
+
+                    if v4 then
+                        exitTo = 1
+                        break
+                    end
+                end
+
+                if v4 then
+                    local value = game.Players.LocalPlayer.Data.Beli.Value
+                    local n = tonumber(v4.Price) or 0
+
+                    if not (value < n) then
+                        local PurchaseRawFruit = handlers:Comm("PurchaseRawFruit", v4.Name, v5)
+
+                        tbl.TBoy:Notify({
+                            "GGXL6887 Notification",
+                            "Fruit Sniper: purchase " .. selectFruit .. " -> " .. tostring(PurchaseRawFruit),
+                            3,
+                            Image = _G.imageLogo,
+                        })
+
+                        return
+                    end
+
+                    handlers:SniperNotify(
+                        "beli:" .. selectFruit,
+                        "Fruit Sniper: not enough Beli to buy "
+                            .. selectFruit
+                            .. " (need "
+                            .. tostring(n)
+                            .. ", have "
+                            .. tostring(value)
+                            .. ")",
+                        30
+                    )
+                    return
+                end
+
+                if name_ then
+                    handlers:SniperNotify(
+                        "notsale:" .. selectFruit,
+                        "Fruit Sniper: " .. selectFruit .. " is not on sale yet",
+                        30
+                    )
+                    return
+                end
+                handlers:SniperNotify(
+                    "notfound:" .. selectFruit,
+                    "Fruit Sniper: " .. selectFruit .. " not found in shop",
+                    30
+                )
+                return
+            end
+
+            handlers:SniperNotify("nofruit", "Fruit Sniper: select a fruit in Blox Fruit Sniper Shop first", 30)
+        end)
+    end
+end
+
+handlers.CheckAutoGetFruit = function()
+    handlers:Try(function()
+        if genv.AutoGetFruit then
+            local v, v2, v3 = ipairs({
+                "Rocket-Rocket",
+                "Spin-Spin",
+                "Chop-Chop",
+                "Spring-Spring",
+                "Bomb-Bomb",
+                "Smoke-Smoke",
+                "Spike-Spike",
+                "Flame-Flame",
+                "Falcon-Falcon",
+                "Ice-Ice",
+                "Sand-Sand",
+                "Dark-Dark",
+                "Ghost-Ghost",
+                "Diamond-Diamond",
+                "Light-Light",
+                "Rubber-Rubber",
+                "Barrier-Barrier",
+            })
+
+            for _, v4 in v, v2, v3 do
+                handlers:Comm(unpack({ "LoadFruit", v4 }))
+            end
+        end
+    end)
+end
+
+handlers.IsRaidTimerVisible = function()
+    local raidTimer = plr.PlayerGui.Main.TopHUDList.RaidTimer
+
+    if raidTimer then
+        local visible = raidTimer.Visible
+        if visible then
+            return visible
+        end
+    end
+
+    return false
+end
+
+handlers.CheckInRaidArea = function()
+    if plr.Character then
+        local humanoidRootPart = plr.Character:FindFirstChild("HumanoidRootPart")
+
+        if humanoidRootPart then
+            for _, child in ipairs(workspace._WorldOrigin.Locations:GetChildren()) do
+                if
+                    string.find(child.Name, "Island ")
+                    and (child.Position - humanoidRootPart.Position).Magnitude < 3000
+                then
+                    return true
+                end
+            end
+
+            return false
+        end
+    end
+
+    return false
+end
+
+handlers.GetLastRaidIsland = function()
+    if plr.Character then
+        local humanoidRootPart = plr.Character:FindFirstChild("HumanoidRootPart")
+
+        if humanoidRootPart then
+            local v, v2, v3 = ipairs(workspace._WorldOrigin.Locations:GetChildren())
+            local n = 0
+            local v4
+
+            for _, v5 in v, v2, v3 do
+                if string.find(v5.Name, "Island ") and (v5.Position - humanoidRootPart.Position).Magnitude < 3000 then
+                    local v6 = tonumber
+                    local str = v5.Name:gsub("Island ", "")
+                    local v7 = v6(str)
+
+                    if v7 and n < v7 then
+                        n = v7
+                        v4 = v5
+                    end
+                end
+            end
+
+            return v4
+        end
+    end
+
+    return nil
+end
+
+handlers.DetectRaidMob = function()
+    if plr.Character then
+        local humanoidRootPart = plr.Character:FindFirstChild("HumanoidRootPart")
+
+        if humanoidRootPart then
+            for _, child in ipairs(workspace.Enemies:GetChildren()) do
+                local humanoid = child:FindFirstChild("Humanoid")
+                local humanoidRootPart2 = child:FindFirstChild("HumanoidRootPart")
+                if
+                    humanoid
+                    and humanoidRootPart2
+                    and humanoid.Health > 0
+                    and (humanoidRootPart2.Position - humanoidRootPart.Position).Magnitude <= 400
+                then
+                    return child
+                end
+            end
+
+            return nil
+        end
+    end
+
+    return nil
+end
+
+handlers.CheckAutoBuyChip = function()
+    handlers:Try(function()
+        if genv.AutoBuyChip then
+            if handlers:GetBP("Special Microchip") then
+                return
+            end
+
+            if handlers:IsRaidTimerVisible() then
+                return
+            end
+
+            if genv.SelectChip and genv.SelectChip ~= "" then
+                if tbl.BuyChipAt and tick() - tbl.BuyChipAt < 5 then
+                    return
+                end
+                tbl.BuyChipAt = tick()
+                local RaidsNpc = handlers:Comm("RaidsNpc", "Select", genv.SelectChip)
+
+                tbl.TBoy:Notify({
+                    "GGXL6887 Notification",
+                    "Auto Buy Chip " .. tostring(genv.SelectChip) .. ": NPC replied " .. tostring(RaidsNpc),
+                    3,
+                    Image = _G.imageLogo,
+                })
+
+                return
+            end
+
+            if tbl.BuyChipNoRaidAt and not (tick() - tbl.BuyChipNoRaidAt >= 30) then
+                return
+            end
+            tbl.BuyChipNoRaidAt = tick()
+
+            tbl.TBoy:Notify({
+                "GGXL6887 Notification",
+                "Auto Buy Chip: select a raid in Select Raid first",
+                3,
+                Image = _G.imageLogo,
+            })
+        end
+    end)
+end
+
+handlers.CheckAutoStartRaid = function()
+    handlers:Try(function()
+        if genv.AutoStartRaid then
+            if handlers:IsRaidTimerVisible() then
+                return
+            end
+
+            if handlers:CheckInRaidArea() then
+                return
+            end
+
+            if handlers:GetBP("Special Microchip") then
+                local cframe, str
+
+                if World2 then
+                    cframe = CFrame.new(-6438.73535, 250.645355, -4501.50684)
+                    str = "CircleIsland"
+                else
+                    if not World3 then
+                        return
+                    end
+                    cframe = CFrame.new(
+                        -5097.93164,
+                        316.447021,
+                        -3142.66602,
+                        -0.405007899,
+                        -4.31682743e-08,
+                        0.914313197,
+                        -1.90943332e-08,
+                        1,
+                        3.8755779e-08,
+                        -0.914313197,
+                        -1.76180437e-09,
+                        -0.405007899
+                    )
+                    str = "Boat Castle"
+                end
+
+                local v = workspace.Map:FindFirstChild(str)
+
+                if v then
+                    local raidSummon2 = v:FindFirstChild("RaidSummon2")
+
+                    if raidSummon2 then
+                        local button = raidSummon2:FindFirstChild("Button")
+
+                        if button then
+                            local main = button:FindFirstChild("Main")
+
+                            if main then
+                                local clickDetector = main:FindFirstChild("ClickDetector")
+
+                                if clickDetector then
+                                    if tbl.RaidFireAt and not (tick() - tbl.RaidFireAt >= 3) then
+                                        return
+                                    end
+                                    tbl.RaidFireAt = tick()
+                                    fireclickdetector(clickDetector)
+                                    return
+                                end
+                            end
+                        end
+                    end
+                end
+
+                if tbl.RaidWalkAt and not (tick() - tbl.RaidWalkAt >= 5) then
+                    return
+                end
+                tbl.RaidWalkAt = tick()
+                handlers:Tween(cframe)
+            end
+        end
+    end)
+end
+
+handlers.ComputeKillAura = function()
+    local map = workspace:FindFirstChild("Map")
+
+    if map then
+        map = workspace.Map:FindFirstChild("RaidMap")
+        map = map and (map:FindFirstChild("RaidIsland4") or map:FindFirstChild("RaidIsland5"))
+    end
+
+    local flag = genv.EnableAutoKillAura == true and map
+    local flag2 = genv.KillAuraManual == true
+    local v = flag2 or flag
+    local flag3 = tbl.LastKillAura == true
+
+    if v then
+        if not flag3 and flag and not flag2 then
+            tbl.TBoy:Notify({ "GGXL6887 Notification", "Kill Aura On", 3, Image = _G.imageLogo })
+        end
+    elseif flag3 and genv.EnableAutoKillAura == true then
+        tbl.TBoy:Notify({ "GGXL6887 Notification", "Kill Aura Off - no raid island", 3, Image = _G.imageLogo })
+    end
+
+    genv.KillAuraFull = v
+    tbl.LastKillAura = v
+end
+
+handlers.CheckEnableAutoKillAura = function()
+    handlers:Try(function()
+        handlers:ComputeKillAura()
+    end)
+end
+
+handlers.CheckAutoFarmRaid = function()
+    handlers:Try(function()
+        if genv.AutoFarmRaid and handlers:IsRaidTimerVisible() and handlers:CheckInRaidArea() then
+            local v = handlers:DetectRaidMob()
+
+            if v then
+                handlers:Tween(v.HumanoidRootPart.CFrame * CFrame.new(0, 30, 0))
+
+                handlers:Try(function()
+                    tbl.Kill(v, true)
+                end)
+
+                return
+            end
+
+            local lastRaidIsland = handlers:GetLastRaidIsland()
+
+            if lastRaidIsland then
+                handlers:Tween(lastRaidIsland.CFrame * CFrame.new(0, 60, 0))
+            end
+        end
+    end)
+end
+
+handlers.CheckAutoAwaken = function()
+    if genv.AutoAwaken then
+        handlers:Comm("Awakener", "Check")
+        handlers:Comm("Awakener", "Awaken")
+    end
+end
+
+handlers.HasLawMicrochip = function()
+    local localPlayer = game.Players.LocalPlayer
+    local character = localPlayer.Character
+    if character and character:FindFirstChild("Microchip") then
+        return true
+    end
+    local backpack = localPlayer.Backpack
+
+    if backpack then
+        local flag = backpack:FindFirstChild("Microchip") ~= nil
+        if flag then
+            return flag
+        end
+    end
+
+    return false
+end
+
+handlers.TryBuyLawMicrochip = function(arg, arg2, arg3)
+    if tbl.LawBuyBusy then
+        return false
+    end
+
+    if tbl.LawBuyAt then
+        local n = tick() - tbl.LawBuyAt
+
+        if arg3 then
+            if n < arg3 then
+                return false
+            end
+        elseif n < 2 then
+            return false
+        end
+    end
+
+    if handlers:HasLawMicrochip() then
+        return false
+    end
+    tbl.LawBuyBusy = true
+    tbl.LawBuyAt = tick()
+    local v, v2, v3 = ipairs(arg2)
+
+    for _, v4 in v, v2, v3 do
+        if handlers:HasLawMicrochip() then
+            tbl.LawBuyBusy = false
+            return true
+        end
+
+        pcall(function()
+            handlers:Comm("BlackbeardReward", "Microchip", v4)
+        end)
+    end
+
+    tbl.LawBuyBusy = false
+    return true
+end
+
+handlers.IsLawBossAlive = function()
+    local enemies = workspace:FindFirstChild("Enemies")
+
+    if enemies then
+        enemies = enemies:FindFirstChild("Order")
+
+        if enemies then
+            local humanoid = enemies:FindFirstChild("Humanoid")
+            if humanoid and humanoid.Health > 0 then
+                return true
+            end
+        end
+
+        return game:GetService("ReplicatedStorage"):FindFirstChild("Order") ~= nil
+    end
+
+    return game:GetService("ReplicatedStorage"):FindFirstChild("Order") ~= nil
+end
+
+handlers.ButtonBuyLawMicrochip = function()
+    if handlers:HasLawMicrochip() then
+        tbl.TBoy:Notify({
+            "GGXL6887 Notification",
+            "Buy Microchip Law: you already have a Microchip",
+            3,
+            Image = _G.imageLogo,
+        })
+
+        return
+    end
+
+    handlers:TryBuyLawMicrochip({ "2" })
+end
+
+ha
